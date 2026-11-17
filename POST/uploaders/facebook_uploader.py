@@ -103,24 +103,48 @@ class FacebookReelsUploader:
 
         # Bước 3: Finish & Publish
         self._log("🎉 [Facebook 3/3] Hoàn tất và xuất bản Reel...", log_cb)
-        clean_caption = caption or ""
-        if clean_caption:
-            clean_caption = re.sub(
-                r'(?:https?://)?(?:s\.shopee\.vn|shope\.ee|shopee\.vn|shorten\.asia|affiliate\.shopee\.vn)[^\s\'"<>]+',
-                '',
-                clean_caption,
-                flags=re.IGNORECASE
-            )
-            clean_caption = re.sub(r'(?:mua ngay tại|mua chính hãng giá tốt tại|mua tại|link mua|link sp|link sản phẩm|tham khảo tại|xem tại)\s*', '', clean_caption, flags=re.IGNORECASE)
-            clean_caption = re.sub(r'\s{2,}', ' ', clean_caption).strip()
-            clean_caption = re.sub(r'\n{3,}', '\n\n', clean_caption).strip()
+        
+        # ── Quy tắc chuẩn hóa Facebook Reels Caption qua API ──
+        # 1. Lấy TIÊU ĐỀ VIDEO (title) làm nội dung chính của Reel.
+        # 2. Giãn cách dòng thoáng mắt (\n\n) trước danh sách hashtags.
+        # 3. Tuyệt đối không chèn link hay câu CTA thừa vào caption Reels (link đã được ghim tự động vào bình luận).
+        clean_title = (title or "").strip()
+        if not clean_title and caption:
+            # Fallback nếu caller không truyền title riêng: lấy dòng đầu tiên của caption mô tả (loại bỏ hashtag)
+            c_first = caption.strip().split("\n")[0].strip()
+            c_first_clean = re.sub(r'#[\w\u0080-\uffff]+', '', c_first).strip()
+            clean_title = c_first_clean or "Video mới"
+
+        # Trích xuất toàn bộ hashtags từ cả caption và title, loại bỏ trùng lặp
+        combined_text = f"{caption or ''} {title or ''}"
+        raw_tags = re.findall(r'#[\w\u0080-\uffff]+', combined_text)
+        seen_tags = set()
+        unique_tags = []
+        for t in raw_tags:
+            tl = t.lower()
+            if tl not in seen_tags:
+                seen_tags.add(tl)
+                unique_tags.append(t)
+        hashtags_str = " ".join(unique_tags)
+
+        # Tạo caption chuẩn theo đúng định dạng user yêu cầu
+        if clean_title and hashtags_str:
+            reel_description = f"{clean_title}\n\n{hashtags_str}"
+        elif clean_title:
+            reel_description = clean_title
+        elif hashtags_str:
+            reel_description = hashtags_str
+        else:
+            reel_description = "Video mới"
+
+        self._log(f"[Facebook Reels] 📝 Caption chuẩn: {reel_description.replace(chr(10), ' ')}", log_cb)
 
         finish_payload = {
             "upload_phase": "finish",
             "access_token": self.access_token,
             "video_id": video_id,
-            "description": clean_caption,
-            "title": title
+            "description": reel_description,
+            "title": clean_title
         }
         if scheduled_time:
             finish_payload["video_state"] = "SCHEDULED"

@@ -1,0 +1,78 @@
+{
+  "noi_that_dung_that": [
+    "facebook",
+    "threads",
+    "zalo"
+  ],
+  "dung_roi_moi_noi": [
+    "youtube",
+    "facebook",
+    "threads",
+    "zalo"
+  ],
+  "tu_do_mua_moi": [
+    "youtube",
+    "facebook",
+    "threads"
+  ],
+  "cham_cong_nghe": [
+    "youtube",
+    "facebook",
+    "threads"
+  ],
+  "goc_tap_luyen": [
+    "youtube",
+    "facebook",
+    "threads"
+  ],
+  "cham_da_tiet_kiem": [
+    "youtube",
+    "facebook",
+    "threads"
+  ],
+  "quan_ao_gia_hoi": [
+    "youtube",
+    "facebook",
+    "threads"
+  ],
+  "yeu_da_hon_bo": [
+    "youtube",
+    "facebook"
+  ],
+  "che_that_khen_that": [
+    "youtube",
+    "facebook"
+  ],
+  "tiem_an_vat_la": [
+    "youtube",
+    "facebook"
+  ],
+  "me_do_an_vat": [
+    "youtube",
+    "facebook"
+  ],
+  "cam_nang_me_bim": [
+    "youtube",
+    "facebook"
+  ],
+  "khua_me_cong_nghe": [
+    "youtube",
+    "facebook"
+  ],
+  "khua_nay_hay_an": [
+    "youtube",
+    "facebook"
+  ],
+  "review_that_viec_that": [
+    "youtube",
+    "facebook",
+    "instagram",
+    "threads",
+    "tiktok",
+    "zalo"
+  ],
+  "boc_phot_my_pham": [
+    "youtube",
+    "facebook"
+  ]
+}

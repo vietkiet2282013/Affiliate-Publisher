@@ -143,19 +143,163 @@ def parse_datetime(dt_str):
     return None
 
 
+HISTORY_FILE = os.path.join(POST_DIR, "config", "upload_tasks_history.json")
+
+
 def extract_affiliate_links(description):
     """Trích xuất tất cả các liên kết (đặc biệt là link Shopee, Lazada, Affiliate)."""
     if not description:
         return []
-    url_pattern = r'https?://[^\s<>"\')]+'
-    return re.findall(url_pattern, description)
+    url_pattern = r"https?://[^\s<>\"\'\)]+"
+    raw_urls = re.findall(url_pattern, description)
+    # Lọc chỉ lấy các link mua sắm / affiliate
+    aff_urls = []
+    seen = set()
+    for u in raw_urls:
+        u_clean = u.rstrip("/?#&").lower()
+        if u_clean not in seen and any(k in u_clean for k in ["shopee.vn", "s.shopee.vn", "shope.ee", "shorten.asia"]):
+            seen.add(u_clean)
+            aff_urls.append(u)
+    return aff_urls if aff_urls else [u for u in raw_urls if "youtu" not in u and "facebook" not in u]
+
+
+def recover_affiliate_links(video_id, title=None, brand_key=None):
+    """
+    Truy vấn ngược lịch sử đăng bài và thư mục để tìm lại đúng link Shopee Affiliate của video:
+    1. Kiểm tra upload_tasks_history.json (theo video_id hoặc tiêu đề)
+    2. Kiểm tra thư mục video trên ổ đĩa
+    3. Trả về danh sách link affiliate sạch
+    """
+    found_links = []
+    if os.path.exists(HISTORY_FILE):
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                history = json.load(f)
+            v_id_str = str(video_id or "").strip()
+            clean_title = (title or "").strip().lower()
+
+            for tid, t in history.items():
+                if not isinstance(t, dict): continue
+                t_str = json.dumps(t, ensure_ascii=False)
+                is_match = False
+                if v_id_str and v_id_str in t_str:
+                    is_match = True
+                elif clean_title and len(clean_title) > 10:
+                    t_title = (t.get("title") or t.get("params", {}).get("title") or "").lower()
+                    if clean_title in t_title or t_title in clean_title:
+                        is_match = True
+
+                if is_match:
+                    prods = t.get("products") or t.get("params", {}).get("products") or []
+                    for p in prods:
+                        if isinstance(p, dict):
+                            l = p.get("link") or p.get("link_goc")
+                            if l and any(k in l for k in ["shopee.vn", "s.shopee.vn", "shope.ee"]):
+                                found_links.append(l.strip())
+                    for l_msg in t.get("logs", []):
+                        m = re.search(r'👉\s*Link Shopee:\s*(https?://\S+)', l_msg)
+                        if m: found_links.append(m.group(1).strip())
+                        m2 = re.findall(r'https?://s\.shopee\.vn/\S+', l_msg)
+                        found_links.extend([x.strip() for x in m2])
+                    if found_links:
+                        break
+        except Exception:
+            pass
+
+    # Tra cứu theo brand folders nếu chưa có
+    if not found_links and brand_key:
+        try:
+            brand_folders = {
+                "cham_da_tiet_kiem": "Chăm Da Tiết Kiệm",
+                "dung_roi_moi_noi": "Dùng Rồi Mới Nói",
+                "goc_tap_luyen": "Góc Tập Luyện",
+                "quan_ao_gia_hoi": "Quần Áo Giá Hời",
+                "review_that_viec_that": "Review Thật Việc Thật",
+                "setup_phong_xinh": "Setup Phòng Xinh",
+                "tram_cong_nghe": "Trạm Công Nghệ",
+                "tu_do_mua_moi": "Tủ Đồ Mùa Mới",
+                "yeu_da_hon_bo": "Yêu Da Hơn Bồ"
+            }
+            bf = brand_folders.get(brand_key)
+            if bf:
+                b_dir = os.path.join(AFFILIATE_ROOT, bf)
+                if os.path.exists(b_dir):
+                    for root, _, files in os.walk(b_dir):
+                        for f in files:
+                            fl = f.lower()
+                            if ("affiliatebatch" in fl or "custom" in fl) and fl.endswith((".csv", ".xlsx")):
+                                fp = os.path.join(root, f)
+                                try:
+                                    with open(fp, "r", encoding="utf-8", errors="ignore") as f_txt:
+                                        links_in_file = re.findall(r"https?://(?:s\.shopee\.vn|shope\.ee|shopee\.vn)[^\s<>\"',]+", f_txt.read())
+                                        if links_in_file:
+                                            found_links.extend(links_in_file)
+                                            break
+                                except Exception:
+                                    pass
+                        if found_links:
+                            break
+        except Exception:
+            pass
+
+    seen = set()
+    unique_links = []
+    for l in found_links:
+        l_clean = l.rstrip("/?#&").split("?")[0]
+        if l_clean not in seen:
+            seen.add(l_clean)
+            unique_links.append(l)
+    return unique_links
+
+
+def clean_yt_comment_ctas(text: str) -> str:
+    """
+    Loại bỏ hoàn toàn các câu kêu gọi xem link ở phần bình luận / comment / bio.
+    Riêng đối với YouTube Shorts, link affiliate nằm trực tiếp trong phần Mô Tả (Description),
+    nên trong mô tả YouTube tuyệt đối KHÔNG được ghi 'Lấy link dưới phần bình luận' hay 'link dưới comment'.
+    """
+    if not text:
+        return ""
+    lines = text.splitlines()
+    clean_lines = []
+    comment_keywords = [
+        "dưới phần bình luận", "dưới bình luận", "ở phần bình luận", "trong phần bình luận",
+        "tại phần bình luận", "phần bình luận nha", "phần bình luận nhé", "dưới comment",
+        "ghim dưới comment", "dưới bio", "ở bio", "bình luận/bio"
+    ]
+    for line in lines:
+        line_strip = line.strip()
+        if not line_strip:
+            clean_lines.append("")
+            continue
+        if any(kw in line_strip.lower() for kw in comment_keywords):
+            sub_sentences = re.split(r'([.!?])', line)
+            preserved = []
+            for idx in range(0, len(sub_sentences), 2):
+                sent = sub_sentences[idx]
+                punct = sub_sentences[idx+1] if idx+1 < len(sub_sentences) else ""
+                sent_full = sent + punct
+                if any(kw in sent_full.lower() for kw in comment_keywords):
+                    continue
+                else:
+                    preserved.append(sent_full)
+            line_rebuilt = "".join(preserved).strip()
+            line_rebuilt = re.sub(r'^[👉📌🛒👇•\-\*]+\s*', '', line_rebuilt).strip()
+            line_rebuilt = re.sub(r'\s*[👉📌🛒👇]+$', '', line_rebuilt).strip()
+            if line_rebuilt:
+                clean_lines.append(line_rebuilt)
+        else:
+            clean_lines.append(line)
+    result = "\n".join(clean_lines)
+    result = re.sub(r'\n{3,}', '\n\n', result).strip()
+    return result
 
 
 def generate_flop_metadata_with_ai(api_key, video_info, optimize_round=1, models_to_try=None):
     """
     Sử dụng Gemini AI để tái cấu trúc siêu dữ liệu cứu Flop cho video:
     - Tiêu đề mới (CTR cao, hook mạnh, chuẩn 55-80 ký tự)
-    - Mô tả mới (Hook lôi cuốn, bảo lưu link affiliate)
+    - Mô tả mới (Hook lôi cuốn, bảo lưu 100% link Shopee Affiliate)
     - 7-8 Hashtag ngách mới
     """
     from google import genai
@@ -166,14 +310,24 @@ def generate_flop_metadata_with_ai(api_key, video_info, optimize_round=1, models
     cur_title = video_info.get("title", "")
     cur_desc = video_info.get("description", "")
     brand_name = video_info.get("brand_name", "")
+    brand_key = video_info.get("brand_key", "")
     platform = video_info.get("platform", "YouTube Shorts")
     views = video_info.get("views", 0)
     likes = video_info.get("likes", 0)
     comments = video_info.get("comments", 0)
     age_hours = int(video_info.get("age_hours", 24))
+    video_id = video_info.get("video_id", "")
 
-    # Tìm link affiliate sẵn có
-    existing_links = extract_affiliate_links(cur_desc)
+    # Kiểm tra kênh Nói Thật Dùng Thật (không để link trong mô tả)
+    is_noi_that = (brand_key == "noi_that_dung_that") or ("nói thật" in str(brand_name).lower())
+
+    # Tìm link affiliate: Trước tiên bóc từ mô tả hiện tại, nếu rỗng thì tra cứu ngược từ lịch sử
+    existing_links = []
+    if not is_noi_that:
+        existing_links = extract_affiliate_links(cur_desc)
+        if not existing_links:
+            existing_links = recover_affiliate_links(video_id, cur_title, brand_key)
+
     links_text = "\n".join([f"• {link}" for link in existing_links]) if existing_links else "(Không có link cụ thể)"
 
     # Tùy biến chiến lược theo vòng cứu flop (1, 2, hoặc 3)
@@ -207,24 +361,22 @@ def generate_flop_metadata_with_ai(api_key, video_info, optimize_round=1, models
 
 YÊU CẦU BẮT BUỘC:
 1. TIÊU ĐỀ (Title):
-   - Tuyệt đối KHÔNG giữ cách đặt tên cũ khô khan.
    - Chiều dài: 55 - 80 ký tự (chuẩn mobile, không bị che khuất).
    - Thêm 1 hashtag ngắn gọn về sản phẩm + #Shorts (nếu YouTube) hoặc #Reels (nếu Facebook).
 
 2. MÔ TẢ (Description):
    - 1-2 câu đầu: Hook tạo tranh cãi hoặc đồng cảm sâu sắc.
    - 2-3 câu tiếp theo: Nêu giải pháp và công năng nổi bật nhất.
-   - Lời kêu gọi hành động (CTA) rõ ràng: 'Link chi tiết và ưu đãi mình để sẵn dưới bình luận/bio nhé! 👇'
-   - NẾU CÓ LINK AFFILIATE TRONG MÔ TẢ CŨ: BẮT BUỘC BẢO LƯU ĐẦY ĐỦ CÁC ĐƯỜNG LINK ĐÓ TRONG MÔ TẢ MỚI.
+   - Lời kêu gọi hành động (CTA): 'Xem chi tiết các sản phẩm chính hãng ngay bên dưới mô tả video nhé! 👇' (TUYỆT ĐỐI KHÔNG ghi 'dưới bình luận' hay 'dưới comment' vì đối với YouTube Shorts link nằm trực tiếp trong phần MÔ TẢ).
    - 3-5 hashtag đuôi.
 
 3. HASHTAGS:
-   - 7-8 tags ngách có tính chuyển đổi cao, tránh các tag quá bão hòa (như #viral, #trending).
+   - 7-8 tags ngách có tính chuyển đổi cao.
 
 4. GIẢI THÍCH CHIẾN LƯỢC (strategy_reason):
-   - 1 câu ngắn giải thích vì sao tiêu đề và cách tiếp cận này sẽ giúp kích hoạt lại thuật toán phân phối.
+   - 1 câu ngắn giải thích vì sao tiêu đề này sẽ giúp kích hoạt lại thuật toán.
 
-Trả về DUY NHẤT một chuỗi JSON hợp lệ (không kèm markdown ```json, không thêm chữ thừa):
+Trả về DUY NHẤT một chuỗi JSON hợp lệ:
 {{
   "title": "...",
   "description": "...",
@@ -249,7 +401,6 @@ Trả về DUY NHẤT một chuỗi JSON hợp lệ (không kèm markdown ```jso
     if not result_text:
         raise RuntimeError(f"Gemini AI không phản hồi (các model đã thử {models_to_try}): {last_err}")
 
-    # Làm sạch chuỗi JSON nếu có markdown
     if result_text.startswith("```"):
         result_text = re.sub(r"^```\w*\n?", "", result_text)
         result_text = re.sub(r"\n?```$", "", result_text.strip())
@@ -257,20 +408,44 @@ Trả về DUY NHẤT một chuỗi JSON hợp lệ (không kèm markdown ```jso
     try:
         parsed = json.loads(result_text.strip())
     except Exception as je:
-        # Thử regex trích xuất JSON
         m_json = re.search(r"\{[\s\S]*\}", result_text)
         if m_json:
             parsed = json.loads(m_json.group(0))
         else:
             raise RuntimeError(f"Không thể phân tích kết quả JSON từ Gemini: {je}")
 
-    # Bảo hiểm an toàn 100%: Nếu mô tả cũ có link affiliate mà Gemini vô tình quên, nối thêm vào cuối
-    new_desc = parsed.get("description", "")
-    for lk in existing_links:
-        if lk not in new_desc:
-            new_desc += f"\n\n🛒 Link mua hàng chính hãng:\n👉 {lk}"
-    parsed["description"] = new_desc.strip()
+    # BẢO HIỂM AN TOÀN 100% CHO MÔ TẢ:
+    new_desc = (parsed.get("description") or "").strip()
 
+    if is_noi_that:
+        # Riêng Nói Thật Dùng Thật: Làm sạch hoàn toàn link
+        new_desc = re.sub(r"https?://[^\s<>\"\'\)]+", "", new_desc).strip()
+        new_desc = re.sub(r"🛒\s*MUA SẢN PHẨM[\s\S]*?(?=(?:\n\s*#[^\n]+)+\s*$|$)", "", new_desc, flags=re.IGNORECASE).strip()
+        new_desc = re.sub(r"👉\s*[^\n]*:\s*", "", new_desc).strip()
+    else:
+        # 9 KÊNH CÒN LẠI: BẮT BUỘC CHÈN ĐẦY ĐỦ KHỐI LINK SHOPEE AFFILIATE
+        links_to_use = existing_links or recover_affiliate_links(video_id, cur_title, brand_key)
+        if links_to_use:
+            # Tách hashtags ở cuối mô tả
+            hashtag_match = re.search(r"(\n\s*#[^\n]+)+\s*$", new_desc)
+            if hashtag_match:
+                body_desc = new_desc[:hashtag_match.start()].strip()
+                tag_desc = hashtag_match.group(0).strip()
+            else:
+                body_desc = new_desc.strip()
+                tag_desc = "#Shorts"
+
+            # Làm sạch các URL rác do AI có thể sinh ngẫu nhiên trong phần thân
+            body_desc = re.sub(r"https?://[^\s<>\"\'\)]+", "", body_desc).strip()
+            body_desc = re.sub(r"🛒\s*MUA SẢN PHẨM[\s\S]*?(?=(?:\n\s*#[^\n]+)+\s*$|$)", "", body_desc, flags=re.IGNORECASE).strip()
+            body_desc = clean_yt_comment_ctas(body_desc)
+
+            aff_items = [f"👉 Link mua chính hãng: {lk}" for lk in links_to_use[:5]]
+            aff_block = "🛒 MUA SẢN PHẨM CHÍNH HÃNG TẠI ĐÂY:\n\n" + "\n\n".join(aff_items)
+
+            new_desc = f"{body_desc}\n\n{aff_block}\n\n{tag_desc}".strip() if body_desc else f"{aff_block}\n\n{tag_desc}".strip()
+
+    parsed["description"] = new_desc
     return parsed
 
 

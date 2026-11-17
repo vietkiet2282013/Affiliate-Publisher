@@ -95,3 +95,6 @@ data/*.csv
 Thumbs.db
 desktop.ini
 *.tmp
+*.tmp.*
+*.bak*
+*.pre_compact_backup

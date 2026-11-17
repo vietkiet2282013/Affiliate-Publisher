@@ -16,6 +16,24 @@ if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
+AFFILIATE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if AFFILIATE_ROOT not in sys.path:
+    sys.path.insert(0, AFFILIATE_ROOT)
+
+try:
+    from open_all_adspower_profiles import (
+        INSTANCES,
+        load_custom_keys,
+        extract_dynamic_token,
+        get_actual_port
+    )
+except ImportError:
+    INSTANCES = []
+    load_custom_keys = lambda: {}
+    extract_dynamic_token = lambda inst: inst.get("token", "")
+    get_actual_port = lambda inst: inst.get("default_port", 50325)
+
+
 class AdsPowerManualPoster:
     def __init__(self, api_host: str = "127.0.0.1", api_port: int = 50325):
         self.base_url = f"http://{api_host}:{api_port}"
@@ -32,55 +50,86 @@ class AdsPowerManualPoster:
             pass
 
     def get_connection_info(self, profile_id: Optional[str] = None) -> Dict[str, Any]:
-        """Lấy thông tin debug_port và WebSocket để kết nối Playwright CDP."""
-        try:
-            r = requests.get(f"{self.base_url}/status", timeout=2)
-            if r.status_code != 200 or r.json().get("code") != 0:
-                raise ConnectionError("AdsPower API chưa sẵn sàng. Hãy mở app AdsPower!")
-        except Exception:
-            raise ConnectionError(f"❌ Không kết nối được AdsPower tại {self.base_url}. Vui lòng bật AdsPower!")
+        """Lấy thông tin debug_port và WebSocket để kết nối Playwright CDP với hỗ trợ đa instance AdsPower."""
+        custom_keys = load_custom_keys()
 
-        # 1. Nếu không có profile_id, tự động lấy profile đang mở
+        target_inst = None
+        if profile_id:
+            for inst in INSTANCES:
+                if profile_id in inst.get("profiles", []):
+                    target_inst = inst
+                    break
+
+        actual_port = get_actual_port(target_inst) if target_inst else 50325
+        token = (extract_dynamic_token(target_inst) or target_inst.get("token", "")) if target_inst else ""
+        api_key = custom_keys.get(target_inst.get("key", ""), "") if target_inst else ""
+
+        headers = {}
+        if token:
+            headers["login-token"] = token
+        if api_key:
+            headers["api-key"] = api_key
+
+        base_url = f"http://127.0.0.1:{actual_port}"
+
+        try:
+            r = requests.get(f"{base_url}/status", timeout=2)
+            if r.status_code != 200 or r.json().get("code") != 0:
+                pass
+        except Exception:
+            pass
+
+        # 1. Nếu không có profile_id, lấy profile đang mở
         if not profile_id:
-            r = requests.get(f"{self.base_url}/api/v1/browser/local-active", timeout=3)
-            data = r.json()
-            active_list = data.get("data", {}).get("list", [])
-            if active_list:
-                info = active_list[0]
-                return {
-                    "profile_id": info.get("user_id"),
-                    "debug_port": info.get("debug_port"),
-                    "cdp_url": f"http://127.0.0.1:{info.get('debug_port')}"
-                }
+            for inst in INSTANCES:
+                try:
+                    p = get_actual_port(inst)
+                    tok = extract_dynamic_token(inst) or inst.get("token", "")
+                    hd = {"login-token": tok} if tok else {}
+                    r = requests.get(f"http://127.0.0.1:{p}/api/v1/browser/local-active", headers=hd, timeout=3)
+                    data = r.json()
+                    active_list = data.get("data", {}).get("list", [])
+                    if active_list:
+                        info = active_list[0]
+                        return {
+                            "profile_id": info.get("user_id"),
+                            "debug_port": info.get("debug_port"),
+                            "cdp_url": f"http://127.0.0.1:{info.get('debug_port')}"
+                        }
+                except Exception:
+                    pass
             raise RuntimeError("❌ Không tìm thấy profile nào đang mở trong AdsPower! Vui lòng chỉ định hoặc mở profile.")
 
-        # Đảm bảo profile không bị treo bởi proxy chết
-        self.ensure_valid_proxy(profile_id)
-
         # 2. Nếu có profile_id, kiểm tra xem nó có đang active không
-        r = requests.get(f"{self.base_url}/api/v1/browser/active", params={"user_id": profile_id}, timeout=3)
-        data = r.json()
-        if data.get("code") == 0 and data.get("data", {}).get("status") == "Active":
-            debug_port = data.get("data", {}).get("debug_port")
-            return {
-                "profile_id": profile_id,
-                "debug_port": debug_port,
-                "cdp_url": f"http://127.0.0.1:{debug_port}"
-            }
+        try:
+            r = requests.get(f"{base_url}/api/v1/browser/active", params={"user_id": profile_id}, headers=headers, timeout=4)
+            data = r.json()
+            if data.get("code") == 0 and data.get("data", {}).get("status") == "Active":
+                debug_port = data.get("data", {}).get("debug_port")
+                return {
+                    "profile_id": profile_id,
+                    "debug_port": debug_port,
+                    "cdp_url": f"http://127.0.0.1:{debug_port}"
+                }
+        except Exception:
+            pass
 
         # 3. Khởi chạy profile nếu chưa mở
-        print(f"⚡ [AdsPower] Đang khởi chạy profile {profile_id}...")
-        r = requests.get(f"{self.base_url}/api/v1/browser/start", params={"user_id": profile_id, "open_tabs": 1}, timeout=30)
-        start_data = r.json()
-        if start_data.get("code") == 0:
-            debug_port = start_data.get("data", {}).get("debug_port")
-            return {
-                "profile_id": profile_id,
-                "debug_port": debug_port,
-                "cdp_url": f"http://127.0.0.1:{debug_port}"
-            }
-        else:
-            raise RuntimeError(f"❌ Lỗi khởi động profile {profile_id}: {start_data.get('msg')}")
+        print(f"⚡ [AdsPower] Đang khởi chạy profile {profile_id} qua cổng {actual_port}...")
+        try:
+            r = requests.get(f"{base_url}/api/v1/browser/start", params={"user_id": profile_id, "open_tabs": 1}, headers=headers, timeout=30)
+            start_data = r.json()
+            if start_data.get("code") == 0:
+                debug_port = start_data.get("data", {}).get("debug_port")
+                return {
+                    "profile_id": profile_id,
+                    "debug_port": debug_port,
+                    "cdp_url": f"http://127.0.0.1:{debug_port}"
+                }
+            else:
+                raise RuntimeError(f"❌ Lỗi khởi động profile {profile_id}: {start_data.get('msg')}")
+        except Exception as e:
+            raise RuntimeError(f"❌ Không thể kết nối tới AdsPower cho profile {profile_id}: {e}")
 
     def _upload_file_cdp(self, page: Page, selector: str, file_path: str):
         """Upload file trực tiếp qua CDP DOM.setFileInputFiles (không giới hạn 50MB)."""
