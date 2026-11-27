@@ -336,20 +336,23 @@ def register_remote_bridge_routes(app):
     """Dang ky route /api/windows_bridge_status va fallback receiver cho Mac Flask."""
     from flask import request, jsonify
 
-    @app.route("/api/ping_windows", methods=["GET"])
-    def ping_windows():
-        return jsonify({
-            "success": True,
-            "machine": "windows" if sys.platform == "win32" else "mac",
-            "os": sys.platform,
-            "status": "online",
-            "time": time.time()
-        })
+    existing_rules = {r.rule for r in app.url_map.iter_rules()}
+    if "/api/ping_windows" not in existing_rules:
+        @app.route("/api/ping_windows", methods=["GET"])
+        def ping_windows():
+            return jsonify({
+                "success": True,
+                "machine": "windows" if sys.platform == "win32" else "mac",
+                "os": sys.platform,
+                "status": "online",
+                "time": time.time()
+            })
 
-    @app.route("/api/windows_bridge_status", methods=["GET"])
-    def windows_bridge_status():
-        status = check_windows_connection(timeout=1.5)
-        return jsonify(status)
+    if "/api/windows_bridge_status" not in existing_rules:
+        @app.route("/api/windows_bridge_status", methods=["GET"])
+        def windows_bridge_status():
+            status = check_windows_connection(timeout=1.5)
+            return jsonify(status)
 
 
 def _load_brands_map_for_open() -> Dict[str, Any]:
@@ -586,10 +589,13 @@ def open_adspower_urls_by_profile(items: List[Dict[str, Any]]) -> Dict[str, Any]
         for u_obj in url_items:
             u = u_obj["url"]
             cid = u_obj["comment_id"]
+            u_norm = u.rstrip("/")
+            vid_id = u_obj["video_id"]
             matched_tab = None
             for tb in existing_tabs:
                 tb_url = str(tb.get("url") or "")
-                if (cid and cid in tb_url) or (tb_url == u):
+                tb_norm = tb_url.rstrip("/")
+                if (cid and cid in tb_url) or (tb_norm == u_norm) or ("instagram.com" in u_norm and vid_id and vid_id in tb_url):
                     matched_tab = tb
                     break
             if matched_tab:

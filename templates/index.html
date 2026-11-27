@@ -122591,6 +122591,76 @@
   </div>
 </div>
 
+<!-- HỘP THÔNG TIN BÌNH LUẬN INSTAGRAM CHƯA TRẢ LỜI -->
+<div class="yt-comments-tracker-box" id="igCommentsTrackerBox" style="margin-top:20px;margin-bottom:24px;background:var(--surface);border:1px solid rgba(236, 72, 153, 0.4);border-radius:var(--radius);padding:18px 22px;box-shadow:0 4px 20px rgba(236,72,153,0.08);">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:12px;flex-wrap:wrap;gap:10px;">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-size:18px;line-height:1;">🟣</span>
+      <span style="font-size:14px;font-weight:800;color:var(--text);text-transform:uppercase;letter-spacing:0.5px;">Quản Lý Bình Luận Instagram Chưa Phản Hồi</span>
+      <span class="plat-badge" style="background:rgba(236, 72, 153, 0.22);color:#f9a8d4;font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:12px;border:1px solid rgba(236,72,153,0.4);" id="igCommentsTotalBadge">0 chưa rep</span>
+      <span style="font-size:11.5px;color:var(--text-3);" id="igCommentsUpdatedTime"></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div class="adspower-target-switch-wrap" id="wrapIgRepTarget" title="Gạt sang trái: Mở các tab Rep Video bằng AdsPower trên máy Mac | Gạt sang phải: Mở bằng AdsPower trên máy Windows (192.168.1.3)">
+        <span class="target-switch-title" style="font-size:11.5px;font-weight:600;color:#94a3b8;margin-right:6px;">AdsPower:</span>
+        <label class="target-switch">
+          <input type="checkbox" id="toggleIgRepTarget" onchange="onYtRepTargetToggleChange(this.checked)">
+          <span class="target-slider"></span>
+        </label>
+        <span class="target-switch-label" id="igRepTargetLabel" style="font-size:11.5px;font-weight:700;margin-left:6px;cursor:pointer;" onclick="toggleYtRepTargetClick()">🍏 Mac</span>
+        <span class="target-status-dot online" id="igRepTargetDot" title="Trạng thái kết nối AdsPower"></span>
+      </div>
+      <button type="button" class="btn-tool-sm" id="btnOpenAllIgRep" onclick="openAllSocialRepInAdsPower('instagram')" style="background:linear-gradient(135deg, rgba(16,185,129,0.28), rgba(5,150,105,0.42));border:1px solid rgba(16,185,129,0.55);color:#d1fae5;font-size:12px;padding:6px 14px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;transition:all 0.2s;" onmouseover="this.style.background='rgba(16,185,129,0.45)'" onmouseout="this.style.background='linear-gradient(135deg, rgba(16,185,129,0.28), rgba(5,150,105,0.42))'">
+        🚀 Mở Tất Cả Video Rep
+      </button>
+      <button type="button" class="btn-tool-sm" id="btnRefreshIgComments" onclick="fetchSocialUnrepliedComments('instagram', true)" style="background:linear-gradient(135deg, rgba(236,72,153,0.25), rgba(190,24,93,0.35));border:1px solid rgba(236,72,153,0.5);color:#fce7f3;font-size:12px;padding:6px 16px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;transition:all 0.2s;" onmouseover="this.style.background='rgba(236,72,153,0.4)'" onmouseout="this.style.background='linear-gradient(135deg, rgba(236,72,153,0.25), rgba(190,24,93,0.35))'">
+        ⚡ Quét Lại Instagram (Force Refresh)
+      </button>
+    </div>
+  </div>
+  <div id="igRepOpenResultBanner" style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;background:rgba(15,23,42,0.75);border:1px solid rgba(16,185,129,0.35);color:#e2e8f0;"></div>
+  <div class="yt-comments-grid" id="igCommentsGrid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(340px, 1fr));gap:14px;">
+    <div style="text-align:center;padding:24px;color:var(--text-3);font-size:13px;grid-column: 1 / -1;">
+      ⏳ Đang tải danh sách bình luận Instagram chưa phản hồi...
+    </div>
+  </div>
+</div>
+
+<!-- HỘP THÔNG TIN BÌNH LUẬN THREADS CHƯA TRẢ LỜI -->
+<div class="yt-comments-tracker-box" id="thCommentsTrackerBox" style="margin-top:20px;margin-bottom:24px;background:var(--surface);border:1px solid rgba(56, 189, 248, 0.4);border-radius:var(--radius);padding:18px 22px;box-shadow:0 4px 20px rgba(56,189,248,0.08);">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;border-bottom:1px solid rgba(255,255,255,0.08);padding-bottom:12px;flex-wrap:wrap;gap:10px;">
+    <div style="display:flex;align-items:center;gap:10px;">
+      <span style="font-size:18px;line-height:1;">🔵</span>
+      <span style="font-size:14px;font-weight:800;color:var(--text);text-transform:uppercase;letter-spacing:0.5px;">Quản Lý Bình Luận Threads Chưa Phản Hồi</span>
+      <span class="plat-badge" style="background:rgba(56, 189, 248, 0.2);color:#7dd3fc;font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:12px;border:1px solid rgba(56,189,248,0.4);" id="thCommentsTotalBadge">0 chưa rep</span>
+      <span style="font-size:11.5px;color:var(--text-3);" id="thCommentsUpdatedTime"></span>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div class="adspower-target-switch-wrap" id="wrapThRepTarget" title="Gạt sang trái: Mở các tab Rep Video/Bài bằng AdsPower trên máy Mac | Gạt sang phải: Mở bằng AdsPower trên máy Windows (192.168.1.3)">
+        <span class="target-switch-title" style="font-size:11.5px;font-weight:600;color:#94a3b8;margin-right:6px;">AdsPower:</span>
+        <label class="target-switch">
+          <input type="checkbox" id="toggleThRepTarget" onchange="onYtRepTargetToggleChange(this.checked)">
+          <span class="target-slider"></span>
+        </label>
+        <span class="target-switch-label" id="thRepTargetLabel" style="font-size:11.5px;font-weight:700;margin-left:6px;cursor:pointer;" onclick="toggleYtRepTargetClick()">🍏 Mac</span>
+        <span class="target-status-dot online" id="thRepTargetDot" title="Trạng thái kết nối AdsPower"></span>
+      </div>
+      <button type="button" class="btn-tool-sm" id="btnOpenAllThRep" onclick="openAllSocialRepInAdsPower('threads')" style="background:linear-gradient(135deg, rgba(16,185,129,0.28), rgba(5,150,105,0.42));border:1px solid rgba(16,185,129,0.55);color:#d1fae5;font-size:12px;padding:6px 14px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;transition:all 0.2s;" onmouseover="this.style.background='rgba(16,185,129,0.45)'" onmouseout="this.style.background='linear-gradient(135deg, rgba(16,185,129,0.28), rgba(5,150,105,0.42))'">
+        🚀 Mở Tất Cả Video Rep
+      </button>
+      <button type="button" class="btn-tool-sm" id="btnRefreshThComments" onclick="fetchSocialUnrepliedComments('threads', true)" style="background:linear-gradient(135deg, rgba(56,189,248,0.22), rgba(2,132,199,0.35));border:1px solid rgba(56,189,248,0.5);color:#e0f2fe;font-size:12px;padding:6px 16px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-weight:700;transition:all 0.2s;" onmouseover="this.style.background='rgba(56,189,248,0.38)'" onmouseout="this.style.background='linear-gradient(135deg, rgba(56,189,248,0.22), rgba(2,132,199,0.35))'">
+        ⚡ Quét Lại Threads (Force Refresh)
+      </button>
+    </div>
+  </div>
+  <div id="thRepOpenResultBanner" style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:8px;font-size:12px;line-height:1.5;background:rgba(15,23,42,0.75);border:1px solid rgba(16,185,129,0.35);color:#e2e8f0;"></div>
+  <div class="yt-comments-grid" id="thCommentsGrid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(340px, 1fr));gap:14px;">
+    <div style="text-align:center;padding:24px;color:var(--text-3);font-size:13px;grid-column: 1 / -1;">
+      ⏳ Đang tải danh sách bình luận Threads chưa phản hồi...
+    </div>
+  </div>
+</div>
+
 <!-- DATA TABLE (DỮ LIỆU VIDEO LÊN TRÊN) -->
 
 
@@ -292168,15 +292238,221 @@ function renderYouTubeUnrepliedComments(brandFilter = "all") {
   grid.innerHTML = html;
 }
 
-// Hook tự động giữ nguyên tất cả kênh khi đổi bộ lọc kênh
+// Hook tự động giữ nguyên tất cả kênh khi đổi bộ lọc kênh & dùng chung cho YouTube / Instagram / Threads
+const SOCIAL_COMMENT_META = {
+  youtube: {
+    storeKey: "_allYtUnrepliedComments",
+    loadedKey: "_ytCommentsLoaded",
+    apiUrl: "/api/youtube_unreplied_comments",
+    gridId: "ytCommentsGrid",
+    badgeId: "ytCommentsTotalBadge",
+    timeId: "ytCommentsUpdatedTime",
+    refreshBtnId: "btnRefreshYtComments",
+    openAllBtnId: "btnOpenAllYtRep",
+    bannerId: "ytRepOpenResultBanner",
+    refreshDefaultHtml: "⚡ Quét Lại YouTube (Force Refresh)",
+    loadingLabel: "YouTube",
+    badgeText: "▶ YouTube",
+    accentBorder: "rgba(239, 68, 68, 0.25)",
+    accentHover: "rgba(239,68,68,0.55)",
+    accentColor: "#ef4444",
+    pillBg: "rgba(239,68,68,0.18)",
+    pillBorder: "rgba(239,68,68,0.35)",
+    pillColor: "#fca5a5",
+    btnGrad: "linear-gradient(135deg,#dc2626,#ef4444)",
+    btnShadow: "rgba(239,68,68,0.3)",
+    contentLabel: "🎬 <b>Video:</b>",
+    fallbackTitle: "Video YouTube",
+    ctaLabel: "Mở Video Rep ↗"
+  },
+  instagram: {
+    storeKey: "_allIgUnrepliedComments",
+    loadedKey: "_igCommentsLoaded",
+    apiUrl: "/api/instagram_unreplied_comments",
+    gridId: "igCommentsGrid",
+    badgeId: "igCommentsTotalBadge",
+    timeId: "igCommentsUpdatedTime",
+    refreshBtnId: "btnRefreshIgComments",
+    openAllBtnId: "btnOpenAllIgRep",
+    bannerId: "igRepOpenResultBanner",
+    refreshDefaultHtml: "⚡ Quét Lại Instagram (Force Refresh)",
+    loadingLabel: "Instagram",
+    badgeText: "▶ Instagram",
+    accentBorder: "rgba(236, 72, 153, 0.28)",
+    accentHover: "rgba(236,72,153,0.55)",
+    accentColor: "#ec4899",
+    pillBg: "rgba(236,72,153,0.18)",
+    pillBorder: "rgba(236,72,153,0.38)",
+    pillColor: "#f9a8d4",
+    btnGrad: "linear-gradient(135deg,#db2777,#ec4899)",
+    btnShadow: "rgba(236,72,153,0.3)",
+    contentLabel: "🎬 <b>Reel/Bài:</b>",
+    fallbackTitle: "Instagram Reel/Post",
+    ctaLabel: "Mở Video Rep ↗"
+  },
+  threads: {
+    storeKey: "_allThUnrepliedComments",
+    loadedKey: "_thCommentsLoaded",
+    apiUrl: "/api/threads_unreplied_comments",
+    gridId: "thCommentsGrid",
+    badgeId: "thCommentsTotalBadge",
+    timeId: "thCommentsUpdatedTime",
+    refreshBtnId: "btnRefreshThComments",
+    openAllBtnId: "btnOpenAllThRep",
+    bannerId: "thRepOpenResultBanner",
+    refreshDefaultHtml: "⚡ Quét Lại Threads (Force Refresh)",
+    loadingLabel: "Threads",
+    badgeText: "💬 Threads",
+    accentBorder: "rgba(56, 189, 248, 0.28)",
+    accentHover: "rgba(56,189,248,0.55)",
+    accentColor: "#38bdf8",
+    pillBg: "rgba(56,189,248,0.18)",
+    pillBorder: "rgba(56,189,248,0.38)",
+    pillColor: "#7dd3fc",
+    btnGrad: "linear-gradient(135deg,#0284c7,#0ea5e9)",
+    btnShadow: "rgba(56,189,248,0.3)",
+    contentLabel: "📝 <b>Bài viết:</b>",
+    fallbackTitle: "Bài viết Threads",
+    ctaLabel: "Mở Video Rep ↗"
+  }
+};
+
+window._allIgUnrepliedComments = window._allIgUnrepliedComments || [];
+window._igCommentsLoaded = window._igCommentsLoaded || false;
+window._allThUnrepliedComments = window._allThUnrepliedComments || [];
+window._thCommentsLoaded = window._thCommentsLoaded || false;
+
+async function fetchSocialUnrepliedComments(plat, forceRefresh = false) {
+  const cfg = SOCIAL_COMMENT_META[plat];
+  if (!cfg) return;
+  if (plat === "youtube") {
+    return fetchYouTubeUnrepliedComments(forceRefresh);
+  }
+  const grid = document.getElementById(cfg.gridId);
+  const timeSpan = document.getElementById(cfg.timeId);
+  const refreshBtn = document.getElementById(cfg.refreshBtnId);
+  const existing = window[cfg.storeKey] || [];
+
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.innerHTML = `⏳ Đang quét ${cfg.loadingLabel}...`;
+  }
+  if (grid && !existing.length) {
+    grid.innerHTML = `<div style="text-align:center;padding:20px;color:var(--text-3);font-size:13px;grid-column:1/-1;">⏳ Đang quét danh sách bình luận ${cfg.loadingLabel} chưa trả lời...</div>`;
+  }
+
+  try {
+    const url = cfg.apiUrl + (forceRefresh ? "?force_refresh=true" : "");
+    const res = await fetch(url);
+    const data = await res.json();
+    if (data.success && Array.isArray(data.comments)) {
+      window[cfg.storeKey] = data.comments;
+      window[cfg.loadedKey] = true;
+      if (timeSpan && data.updated_at) {
+        timeSpan.textContent = `• Cập nhật: ${String(data.updated_at).trim()}`;
+      }
+      renderSocialUnrepliedComments(plat);
+    } else if (grid) {
+      grid.innerHTML = `<div style="text-align:center;padding:18px;color:#f87171;font-size:12.5px;grid-column:1/-1;">⚠️ Không thể tải bình luận: ${data.message || 'Lỗi server'}</div>`;
+    }
+  } catch (err) {
+    if (grid) {
+      grid.innerHTML = `<div style="text-align:center;padding:18px;color:#f87171;font-size:12.5px;grid-column:1/-1;">⚠️ Lỗi kết nối khi quét bình luận ${cfg.loadingLabel}: ${err.message}</div>`;
+    }
+  } finally {
+    if (refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.innerHTML = cfg.refreshDefaultHtml;
+    }
+  }
+}
+
+function renderSocialUnrepliedComments(plat) {
+  const cfg = SOCIAL_COMMENT_META[plat];
+  if (!cfg) return;
+  if (plat === "youtube") {
+    return renderYouTubeUnrepliedComments("all");
+  }
+  const grid = document.getElementById(cfg.gridId);
+  const badge = document.getElementById(cfg.badgeId);
+  if (!grid) return;
+
+  const filtered = window[cfg.storeKey] || [];
+  if (badge) {
+    badge.textContent = `${filtered.length} chưa rep`;
+    badge.style.display = "inline-block";
+  }
+  const openAllBtn = document.getElementById(cfg.openAllBtnId);
+  if (openAllBtn && !openAllBtn.disabled) {
+    openAllBtn.innerHTML = filtered.length ? `🚀 Mở Tất Cả Video Rep (${filtered.length})` : "🚀 Mở Tất Cả Video Rep";
+  }
+
+  if (!filtered.length) {
+    grid.innerHTML = `
+      <div style="text-align:center;padding:26px 20px;color:var(--text-3);font-size:13px;grid-column:1/-1;background:rgba(255,255,255,0.02);border-radius:8px;border:1px dashed rgba(255,255,255,0.08);">
+        ✅ Tuyệt vời! Hiện không có bình luận nào trên ${cfg.loadingLabel} chưa được trả lời cho tất cả các kênh.
+      </div>
+    `;
+    return;
+  }
+
+  const esc = (s) => String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+  let html = "";
+  filtered.forEach(c => {
+    const targetUrl = esc(c.video_url || c.studio_url || "#");
+    const authorName = esc(c.author || "Người xem");
+    const commentText = esc(c.text || "");
+    const brandName = esc(c.brand_name || c.brand_key || cfg.loadingLabel);
+    const publishedAt = esc(c.published_at || "");
+    const titleTxt = esc(c.video_title || cfg.fallbackTitle);
+
+    html += `
+      <div class="yt-comment-card social-comment-card-${plat}" style="background:rgba(255,255,255,0.03);border:1px solid ${cfg.accentBorder};border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;transition:all 0.2s;" onmouseover="this.style.borderColor='${cfg.accentHover}';this.style.transform='translateY(-2px)'" onmouseout="this.style.borderColor='${cfg.accentBorder}';this.style.transform='none'">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <span style="font-size:12px;font-weight:700;color:#93c5fd;display:inline-flex;align-items:center;gap:5px;">
+              📁 ${brandName}
+            </span>
+            <span style="background:${cfg.pillBg};color:${cfg.pillColor};border:1px solid ${cfg.pillBorder};font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:4px;display:inline-flex;align-items:center;gap:4px;">
+              ${cfg.badgeText}
+            </span>
+          </div>
+          <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px;">
+            <span style="width:26px;height:26px;border-radius:50%;background:${cfg.pillBg};display:inline-flex;align-items:center;justify-content:center;font-size:12px;">👤</span>
+            <div style="line-height:1.2;">
+              <div style="font-size:12.5px;font-weight:700;color:var(--text);">${authorName}</div>
+              <div style="font-size:10.5px;color:var(--text-3);margin-top:2px;">${publishedAt}</div>
+            </div>
+          </div>
+          <div style="background:rgba(0,0,0,0.25);border-left:3px solid ${cfg.accentColor};border-radius:4px;padding:8px 10px;margin-bottom:10px;font-size:12.5px;color:#f3f4f6;line-height:1.45;word-break:break-word;">
+            “${commentText}”
+          </div>
+          <div style="font-size:11px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${titleTxt}">
+            ${cfg.contentLabel} ${titleTxt}
+          </div>
+        </div>
+        <div style="padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);display:flex;justify-content:flex-end;">
+          <a href="${targetUrl}" target="_blank" rel="noopener noreferrer" style="background:${cfg.btnGrad};color:#ffffff;text-decoration:none;font-size:11.5px;font-weight:700;padding:6px 14px;border-radius:6px;display:inline-flex;align-items:center;gap:6px;box-shadow:0 2px 8px ${cfg.btnShadow};transition:all 0.15s;">
+            ${cfg.ctaLabel}
+          </a>
+        </div>
+      </div>
+    `;
+  });
+  grid.innerHTML = html;
+}
+
 (function() {
   const origSelectAnalyticsBrand = window.selectAnalyticsBrand;
   if (typeof origSelectAnalyticsBrand === "function") {
     window.selectAnalyticsBrand = function(btnEl, brandKey) {
       origSelectAnalyticsBrand(btnEl, brandKey);
-      if (window._ytCommentsLoaded) {
-        renderYouTubeUnrepliedComments("all");
-      }
+      if (window._ytCommentsLoaded) renderYouTubeUnrepliedComments("all");
+      if (window._igCommentsLoaded) renderSocialUnrepliedComments("instagram");
+      if (window._thCommentsLoaded) renderSocialUnrepliedComments("threads");
     };
   }
   const origSetBrandFilter = window.setBrandFilter;
@@ -292184,6 +292460,8 @@ function renderYouTubeUnrepliedComments(brandFilter = "all") {
     window.setBrandFilter = function(brandKey) {
       origSetBrandFilter(brandKey);
       renderYouTubeUnrepliedComments("all");
+      if (window._igCommentsLoaded) renderSocialUnrepliedComments("instagram");
+      if (window._thCommentsLoaded) renderSocialUnrepliedComments("threads");
     };
   }
 
@@ -292192,8 +292470,10 @@ function renderYouTubeUnrepliedComments(brandFilter = "all") {
   if (typeof origSwitchTab === "function") {
     window.switchTab = function(tabName) {
       origSwitchTab(tabName);
-      if (tabName === "analytics" && !window._ytCommentsLoaded) {
-        fetchYouTubeUnrepliedComments(false);
+      if (tabName === "analytics") {
+        if (!window._ytCommentsLoaded) fetchYouTubeUnrepliedComments(false);
+        if (!window._igCommentsLoaded) fetchSocialUnrepliedComments("instagram", false);
+        if (!window._thCommentsLoaded) fetchSocialUnrepliedComments("threads", false);
       }
     };
   }
@@ -292203,6 +292483,8 @@ function renderYouTubeUnrepliedComments(brandFilter = "all") {
     updateYtRepTargetUI();
     setTimeout(function() {
       fetchYouTubeUnrepliedComments(false);
+      fetchSocialUnrepliedComments("instagram", false);
+      fetchSocialUnrepliedComments("threads", false);
     }, 1500);
   });
 })();
@@ -292219,58 +292501,70 @@ function onYtRepTargetToggleChange(isChecked) {
 }
 
 function toggleYtRepTargetClick() {
-  const toggle = document.getElementById("toggleYtRepTarget");
-  if (toggle) {
-    toggle.checked = !toggle.checked;
-    onYtRepTargetToggleChange(toggle.checked);
-  }
+  const nextWin = getYtRepTarget() !== "windows";
+  onYtRepTargetToggleChange(nextWin);
 }
 
 async function updateYtRepTargetUI() {
   const target = getYtRepTarget();
-  const toggle = document.getElementById("toggleYtRepTarget");
-  const label = document.getElementById("ytRepTargetLabel");
-  const dot = document.getElementById("ytRepTargetDot");
-  if (toggle) toggle.checked = (target === "windows");
-  if (label) {
-    label.innerHTML = target === "windows"
-      ? '<span style="color:#60a5fa;">🪟 Windows</span>'
-      : '<span style="color:#10b981;">🍏 Mac</span>';
-  }
-  if (!dot) return;
-  if (target === "windows") {
-    dot.className = "target-status-dot checking";
-    dot.title = "Đang kiểm tra kết nối máy Windows (192.168.1.3:5000)...";
+  const isWin = (target === "windows");
+  const toggleIds = ["toggleYtRepTarget", "toggleIgRepTarget", "toggleThRepTarget"];
+  const labelIds = ["ytRepTargetLabel", "igRepTargetLabel", "thRepTargetLabel"];
+  const dotIds = ["ytRepTargetDot", "igRepTargetDot", "thRepTargetDot"];
+
+  toggleIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.checked = isWin;
+  });
+  labelIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.innerHTML = isWin
+        ? '<span style="color:#60a5fa;">🪟 Windows</span>'
+        : '<span style="color:#10b981;">🍏 Mac</span>';
+    }
+  });
+
+  const setDots = (cls, title) => {
+    dotIds.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.className = cls;
+        el.title = title;
+      }
+    });
+  };
+
+  if (isWin) {
+    setDots("target-status-dot checking", "Đang kiểm tra kết nối máy Windows (192.168.1.3:5000)...");
     try {
       const res = await fetch("/api/windows_bridge_status");
       const d = await res.json();
       if (d.online) {
-        dot.className = "target-status-dot online";
         const pCnt = (d.adspower_ports_online || []).length;
-        dot.title = "Windows AdsPower Worker đang online" + (pCnt ? ` (${pCnt} app AdsPower đang mở)` : "");
+        setDots("target-status-dot online", "Windows AdsPower Worker đang online" + (pCnt ? ` (${pCnt} app AdsPower đang mở)` : ""));
       } else {
-        dot.className = "target-status-dot offline";
-        dot.title = "Không kết nối được Windows (192.168.1.3:5000)";
+        setDots("target-status-dot offline", "Không kết nối được Windows (192.168.1.3:5000)");
       }
     } catch (e) {
-      dot.className = "target-status-dot offline";
-      dot.title = "Lỗi kiểm tra Windows: " + e;
+      setDots("target-status-dot offline", "Lỗi kiểm tra Windows: " + e);
     }
   } else {
-    dot.className = "target-status-dot online";
-    dot.title = "Mở bằng AdsPower cục bộ trên máy Mac";
+    setDots("target-status-dot online", "Mở bằng AdsPower cục bộ trên máy Mac");
   }
 }
 
-async function openAllYouTubeRepInAdsPower() {
-  const comments = window._allYtUnrepliedComments || [];
+async function openAllSocialRepInAdsPower(plat) {
+  const cfg = SOCIAL_COMMENT_META[plat];
+  if (!cfg) return;
+  const comments = window[cfg.storeKey] || [];
   if (!comments.length) {
-    if (typeof showToast === "function") showToast("⚠️ Chưa có bình luận YouTube nào chưa phản hồi để mở.", "warning");
+    if (typeof showToast === "function") showToast(`⚠️ Chưa có bình luận ${cfg.loadingLabel} nào chưa phản hồi để mở.`, "warning");
     return;
   }
   const target = getYtRepTarget();
-  const btn = document.getElementById("btnOpenAllYtRep");
-  const banner = document.getElementById("ytRepOpenResultBanner");
+  const btn = document.getElementById(cfg.openAllBtnId);
+  const banner = document.getElementById(cfg.bannerId);
   const targetLabel = target === "windows" ? "Windows (192.168.1.3)" : "Mac";
   if (btn) {
     btn.disabled = true;
@@ -292279,7 +292573,7 @@ async function openAllYouTubeRepInAdsPower() {
   if (banner) {
     banner.style.display = "block";
     banner.style.borderColor = "rgba(56,189,248,0.45)";
-    banner.innerHTML = `⏳ Đang mở <b>${comments.length}</b> video đúng theo từng profile kênh AdsPower trên <b>${targetLabel}</b>...`;
+    banner.innerHTML = `⏳ Đang mở <b>${comments.length}</b> video/bài viết ${cfg.loadingLabel} đúng theo từng profile kênh AdsPower trên <b>${targetLabel}</b>...`;
   }
 
   try {
@@ -292289,15 +292583,15 @@ async function openAllYouTubeRepInAdsPower() {
       channel_id: c.channel_id || "",
       comment_id: c.comment_id || "",
       video_id: c.video_id || "",
-      url: c.comment_id
-        ? `https://www.youtube.com/watch?v=${c.video_id || ""}&lc=${c.comment_id}`
-        : (c.video_url || `https://www.youtube.com/watch?v=${c.video_id || ""}`)
+      url: plat === "youtube"
+        ? (c.comment_id ? `https://www.youtube.com/watch?v=${c.video_id || ""}&lc=${c.comment_id}` : (c.video_url || `https://www.youtube.com/watch?v=${c.video_id || ""}`))
+        : (c.video_url || c.studio_url || "")
     }));
 
-    const res = await fetch("/api/youtube_open_all_rep_adspower", {
+    const res = await fetch("/api/social_open_all_rep_adspower", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target, items })
+      body: JSON.stringify({ platform: plat, target, items })
     });
     const data = await res.json();
     const esc = (s) => String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
@@ -292325,10 +292619,14 @@ async function openAllYouTubeRepInAdsPower() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      const cnt = (window._allYtUnrepliedComments || []).length;
+      const cnt = (window[cfg.storeKey] || []).length;
       btn.innerHTML = cnt ? `🚀 Mở Tất Cả Video Rep (${cnt})` : "🚀 Mở Tất Cả Video Rep";
     }
   }
+}
+
+async function openAllYouTubeRepInAdsPower() {
+  return openAllSocialRepInAdsPower("youtube");
 }
 </script>
 

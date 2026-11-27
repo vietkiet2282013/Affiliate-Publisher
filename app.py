@@ -909,6 +909,12 @@ try:
 
 
     register_automation_routes(app)
+    if sys.platform == "win32":
+        try:
+            from windows_adspower_worker import register_worker_routes
+            register_worker_routes(app)
+        except Exception as _e_ww:
+            print(f"⚠️ Không thể đăng ký worker_routes trên Windows: {_e_ww}")
     try:
         from remote_bridge import register_remote_bridge_routes
         register_remote_bridge_routes(app)
@@ -54992,14 +54998,21 @@ def get_youtube_unreplied_comments():
 
 
 @app.route("/api/youtube_open_all_rep_adspower", methods=["POST"])
+@app.route("/api/social_open_all_rep_adspower", methods=["POST"])
 def youtube_open_all_rep_adspower():
-    """Mở toàn bộ video YouTube chưa trả lời trong đúng profile AdsPower của từng kênh (hỗ trợ Mac hoặc Windows)."""
+    """Mở toàn bộ video/bài viết chưa trả lời (YouTube, Instagram, Threads) trong đúng profile AdsPower của từng kênh (hỗ trợ Mac hoặc Windows)."""
     try:
         data = request.get_json(silent=True) or {}
         target = str(data.get("target") or "mac").lower().strip()
+        platform = str(data.get("platform") or "youtube").lower().strip()
         items = data.get("items")
         if not items:
-            cache_file = os.path.join(POST_DIR, "config", "youtube_unreplied_comments_cache.json")
+            cache_map = {
+                "youtube": "youtube_unreplied_comments_cache.json",
+                "instagram": "instagram_unreplied_comments_cache.json",
+                "threads": "threads_unreplied_comments_cache.json",
+            }
+            cache_file = os.path.join(POST_DIR, "config", cache_map.get(platform, "youtube_unreplied_comments_cache.json"))
             if os.path.exists(cache_file):
                 with open(cache_file, "r", encoding="utf-8") as f:
                     cached = json.load(f)
@@ -55016,7 +55029,7 @@ def youtube_open_all_rep_adspower():
                 ]
 
         if not items:
-            return jsonify({"success": False, "message": "Không có bình luận YouTube nào chưa phản hồi để mở."})
+            return jsonify({"success": False, "message": "Không có bình luận nào chưa phản hồi để mở."})
 
         from remote_bridge import open_adspower_urls_by_profile, open_adspower_urls_on_windows
         if target == "windows" and sys.platform != "win32":
@@ -55026,6 +55039,317 @@ def youtube_open_all_rep_adspower():
         return jsonify(res)
     except Exception as e:
         return jsonify({"success": False, "message": f"Lỗi mở AdsPower: {str(e)}"}), 500
+
+
+def _run_cached_unreplied_scan(cache_filename: str, force_refresh: bool, brand_filter: str, channel_scanner_fn, max_workers: int = 8):
+    """Helper dùng chung: đọc cache 4h, quét song song các kênh, giữ cache kênh lỗi/offline, sort mới nhất trước."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime
+
+    cache_file = os.path.join(POST_DIR, "config", cache_filename)
+    prev_cached_data = None
+    if os.path.exists(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as f:
+                prev_cached_data = json.load(f)
+            cache_age_sec = time.time() - os.path.getmtime(cache_file)
+            if not force_refresh and cache_age_sec <= 14400:
+                comments = prev_cached_data.get("comments", [])
+                if brand_filter and brand_filter.lower() != "all":
+                    comments = [c for c in comments if c.get("brand_key") == brand_filter]
+                return {
+                    "success": True,
+                    "total_unreplied": len(comments),
+                    "all_count": prev_cached_data.get("total_unreplied", 0),
+                    "updated_at": prev_cached_data.get("updated_at", ""),
+                    "comments": comments,
+                }
+        except Exception:
+            pass
+
+    prev_by_brand = {}
+    if isinstance(prev_cached_data, dict):
+        for c in prev_cached_data.get("comments", []) or []:
+            bk = c.get("brand_key")
+            if bk:
+                prev_by_brand.setdefault(bk, []).append(c)
+
+    brands = load_brands()
+    all_unreplied = []
+    ok_count = 0
+    fail_count = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(channel_scanner_fn, bk, bc) for bk, bc in brands.items()]
+        for fut in futures:
+            b_key, status, ch_items = fut.result()
+            if status is True:
+                ok_count += 1
+                all_unreplied.extend(ch_items)
+            elif status is False:
+                fail_count += 1
+                all_unreplied.extend(prev_by_brand.get(b_key, []))
+
+    if ok_count == 0 and fail_count > 0 and isinstance(prev_cached_data, dict):
+        comments = prev_cached_data.get("comments", [])
+        if brand_filter and brand_filter.lower() != "all":
+            comments = [c for c in comments if c.get("brand_key") == brand_filter]
+        return {
+            "success": True,
+            "total_unreplied": len(comments),
+            "all_count": prev_cached_data.get("total_unreplied", 0),
+            "updated_at": prev_cached_data.get("updated_at", ""),
+            "comments": comments,
+        }
+
+    all_unreplied.sort(key=lambda x: x.get("published_ts", 0), reverse=True)
+    cache_data = {
+        "total_unreplied": len(all_unreplied),
+        "updated_at": datetime.now().strftime("%H:%M:%S %d/%m/%Y"),
+        "comments": all_unreplied,
+    }
+    os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+    with open(cache_file, "w", encoding="utf-8") as f:
+        json.dump(cache_data, f, ensure_ascii=False, indent=2)
+
+    comments = all_unreplied
+    if brand_filter and brand_filter.lower() != "all":
+        comments = [c for c in comments if c.get("brand_key") == brand_filter]
+
+    return {
+        "success": True,
+        "total_unreplied": len(comments),
+        "all_count": len(all_unreplied),
+        "updated_at": cache_data["updated_at"],
+        "comments": comments,
+    }
+
+
+def _parse_iso_to_vn(ts_raw: str):
+    from datetime import datetime
+    pub_ts = 0.0
+    time_str = str(ts_raw or "")
+    try:
+        dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00").replace("+0000", "+00:00"))
+        pub_ts = dt.timestamp()
+        time_str = dt.astimezone().strftime("%H:%M %d/%m/%Y")
+    except Exception:
+        pass
+    return time_str, pub_ts
+
+
+def _scan_instagram_unreplied_channel(b_key: str, b_cfg: dict):
+    ig = b_cfg.get("instagram") or {}
+    ig_uid = str(ig.get("ig_user_id") or "").strip()
+    tok = str(ig.get("access_token") or "").strip()
+    if not ig_uid or not tok:
+        return b_key, None, []
+
+    ig_uname = str(ig.get("username") or "").strip().lower()
+    brand_name = b_cfg.get("name", ig.get("username", b_key))
+
+    def _is_owner(obj):
+        if not isinstance(obj, dict):
+            return False
+        fid = str((obj.get("from") or {}).get("id") or "").strip()
+        if fid and fid == ig_uid:
+            return True
+        un = str(obj.get("username") or (obj.get("from") or {}).get("username") or "").strip().lower()
+        if ig_uname and un == ig_uname:
+            return True
+        return False
+
+    try:
+        r = requests.get(
+            f"https://graph.facebook.com/v21.0/{ig_uid}/media",
+            params={
+                "fields": "id,caption,permalink,timestamp,comments_count,comments.limit(50){id,text,username,timestamp,from,replies.limit(50){id,text,username,timestamp,from}}",
+                "limit": 40,
+                "access_token": tok,
+            },
+            timeout=15,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
+        media_items = (r.json() or {}).get("data") or []
+        pending = []
+        for m in media_items:
+            if not (m.get("comments_count") or 0):
+                continue
+            m_id = str(m.get("id") or "")
+            permalink = m.get("permalink") or (f"https://www.instagram.com/{ig_uname}/" if ig_uname else "https://www.instagram.com/")
+            caption_raw = (m.get("caption") or "").strip()
+            m_title = caption_raw.splitlines()[0][:90] if caption_raw else "Instagram Reel/Post"
+            cmts = ((m.get("comments") or {}).get("data") or [])
+            for c in cmts:
+                if _is_owner(c):
+                    continue
+                reps_obj = c.get("replies") or {}
+                reps = reps_obj.get("data") or []
+                has_owner_reply = any(_is_owner(rep) for rep in reps)
+                # Nếu comment có phân trang replies tiếp theo mà chưa thấy chủ kênh trả lời -> kiểm tra thêm
+                if not has_owner_reply and (reps_obj.get("paging") or {}).get("next") and c.get("id"):
+                    try:
+                        r_rep = requests.get(
+                            f"https://graph.facebook.com/v21.0/{c['id']}/replies",
+                            params={"fields": "id,username,from", "limit": 100, "access_token": tok},
+                            timeout=10,
+                        )
+                        if r_rep.status_code == 200:
+                            has_owner_reply = any(_is_owner(rep) for rep in ((r_rep.json() or {}).get("data") or []))
+                    except Exception:
+                        pass
+                if has_owner_reply:
+                    continue
+
+                author_un = str(c.get("username") or (c.get("from") or {}).get("username") or "Người xem").strip()
+                time_str, pub_ts = _parse_iso_to_vn(c.get("timestamp"))
+                pending.append({
+                    "platform": "instagram",
+                    "brand_key": b_key,
+                    "brand_name": brand_name,
+                    "channel_id": ig_uid,
+                    "comment_id": str(c.get("id") or ""),
+                    "video_id": m_id,
+                    "video_title": m_title,
+                    "author": f"@{author_un}" if not author_un.startswith("@") else author_un,
+                    "author_avatar": "",
+                    "text": c.get("text") or "",
+                    "published_at": time_str,
+                    "published_ts": pub_ts,
+                    "reply_count": len(reps),
+                    "video_url": permalink,
+                    "studio_url": permalink,
+                })
+        return b_key, True, pending
+    except Exception as e:
+        print(f"[Instagram Comments] Error scanning {b_key}: {e}")
+        return b_key, False, []
+
+
+def _scan_threads_unreplied_channel(b_key: str, b_cfg: dict):
+    from concurrent.futures import ThreadPoolExecutor
+
+    th = b_cfg.get("threads") or {}
+    th_uid = str(th.get("user_id") or "").strip()
+    tok = str(th.get("access_token") or "").strip()
+    if not th_uid or not tok:
+        return b_key, None, []
+
+    brand_name = b_cfg.get("name", th.get("username", b_key))
+    owner_names = {str(th.get("username") or "").strip().lower()} - {""}
+    try:
+        r = requests.get(
+            f"https://graph.threads.net/v1.0/{th_uid}/threads",
+            params={"fields": "id,text,permalink,timestamp,username", "limit": 25, "access_token": tok},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:160]}")
+        posts = (r.json() or {}).get("data") or []
+        for p in posts:
+            pu = str(p.get("username") or "").strip().lower()
+            if pu:
+                owner_names.add(pu)
+
+        if not owner_names:
+            try:
+                r_me = requests.get(f"https://graph.threads.net/v1.0/{th_uid}", params={"fields": "id,username", "access_token": tok}, timeout=8)
+                if r_me.status_code == 200:
+                    mu = str((r_me.json() or {}).get("username") or "").strip().lower()
+                    if mu:
+                        owner_names.add(mu)
+            except Exception:
+                pass
+
+        def _scan_post_conv(post):
+            pid = str(post.get("id") or "")
+            if not pid:
+                return []
+            rc = requests.get(
+                f"https://graph.threads.net/v1.0/{pid}/conversation",
+                params={"fields": "id,text,username,timestamp,permalink,replied_to", "limit": 100, "access_token": tok},
+                timeout=12,
+            )
+            if rc.status_code != 200:
+                return []
+            items = (rc.json() or {}).get("data") or []
+            if not items:
+                return []
+
+            owner_replied_to_ids = {
+                str((it.get("replied_to") or {}).get("id") or "").strip()
+                for it in items
+                if str(it.get("username") or "").strip().lower() in owner_names
+            }
+            post_raw = (post.get("text") or "").strip()
+            post_title = post_raw.splitlines()[0][:90] if post_raw else "Bài viết Threads"
+            post_permalink = post.get("permalink") or "https://www.threads.com/"
+            res_p = []
+            for it in items:
+                iu = str(it.get("username") or "").strip()
+                if iu.lower() in owner_names:
+                    continue
+                cid = str(it.get("id") or "").strip()
+                if cid in owner_replied_to_ids:
+                    continue
+                time_str, pub_ts = _parse_iso_to_vn(it.get("timestamp"))
+                res_p.append({
+                    "platform": "threads",
+                    "brand_key": b_key,
+                    "brand_name": brand_name,
+                    "channel_id": th_uid,
+                    "comment_id": cid,
+                    "video_id": pid,
+                    "video_title": post_title,
+                    "author": f"@{iu}" if iu and not iu.startswith("@") else (iu or "Người xem"),
+                    "author_avatar": "",
+                    "text": it.get("text") or "",
+                    "published_at": time_str,
+                    "published_ts": pub_ts,
+                    "reply_count": 0,
+                    "video_url": it.get("permalink") or post_permalink,
+                    "studio_url": post_permalink,
+                })
+            return res_p
+
+        pending = []
+        with ThreadPoolExecutor(max_workers=5) as tp:
+            for res_p in tp.map(_scan_post_conv, posts):
+                pending.extend(res_p)
+        return b_key, True, pending
+    except Exception as e:
+        print(f"[Threads Comments] Error scanning {b_key}: {e}")
+        return b_key, False, []
+
+
+@app.route("/api/instagram_unreplied_comments", methods=["GET"])
+def get_instagram_unreplied_comments():
+    try:
+        force_refresh = request.args.get("force_refresh", "").lower() in ("true", "1", "yes")
+        brand_filter = request.args.get("brand_key", "").strip()
+        return jsonify(_run_cached_unreplied_scan(
+            "instagram_unreplied_comments_cache.json",
+            force_refresh,
+            brand_filter,
+            _scan_instagram_unreplied_channel,
+        ))
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/threads_unreplied_comments", methods=["GET"])
+def get_threads_unreplied_comments():
+    try:
+        force_refresh = request.args.get("force_refresh", "").lower() in ("true", "1", "yes")
+        brand_filter = request.args.get("brand_key", "").strip()
+        return jsonify(_run_cached_unreplied_scan(
+            "threads_unreplied_comments_cache.json",
+            force_refresh,
+            brand_filter,
+            _scan_threads_unreplied_channel,
+        ))
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
 
 @app.route("/api/analytics/refresh-cache", methods=["POST"])
 
