@@ -35,16 +35,18 @@ from typing import List, Dict, Any, Optional
 
 import websockets
 
-sys.path.insert(0, r"C:\Affiliate")
-from post1.zalo_adspower_uploader import get_adspower_cdp_port, CDPClient, get_or_create_page
+AFFILIATE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if AFFILIATE_ROOT not in sys.path:
+    sys.path.insert(0, AFFILIATE_ROOT)
+from post1.zalo_adspower_uploader import get_adspower_cdp_port, CDPClient, get_or_create_page, upload_zalo_native_browser, CHANNEL_NATIVE_BROWSERS
 
 CHANNEL_CONFIGS = {
     "noi_that_dung_that": {
         "name": "Nói Thật Dùng Thật",
         "adspower_id": "k1grxqdq",
         "folder_name": "Nói thật dùng thật",
-        "progress_file": r"C:\Affiliate\zalo_schedule_progress.json",
-        "plan_file": r"C:\Affiliate\zalo_schedule_final_plan.json",
+        "progress_file": os.path.join(AFFILIATE_ROOT, "zalo_schedule_progress.json"),
+        "plan_file": os.path.join(AFFILIATE_ROOT, "zalo_schedule_final_plan.json"),
         "default_tags": ["noithatdungthat", "dogiadungthongminh", "reviewthat", "shopeeaffiliate"],
         "skip_dots": ["đợt 1", "đợt 6", "đợt 8"]
     },
@@ -52,8 +54,8 @@ CHANNEL_CONFIGS = {
         "name": "Dùng Rồi Mới Nói",
         "adspower_id": "k1gue5tx",
         "folder_name": "Dùng rồi mới nói",
-        "progress_file": r"C:\Affiliate\zalo_drmn_schedule_progress.json",
-        "plan_file": r"C:\Affiliate\zalo_drmn_schedule_plan.json",
+        "progress_file": os.path.join(AFFILIATE_ROOT, "zalo_drmn_schedule_progress.json"),
+        "plan_file": os.path.join(AFFILIATE_ROOT, "zalo_drmn_schedule_plan.json"),
         "default_tags": ["dungroimoinoi", "dogiadungthongminh", "reviewgiadung", "meohay"],
         "skip_dots": ["đợt 1", "đợt 2"]
     },
@@ -61,8 +63,8 @@ CHANNEL_CONFIGS = {
         "name": "Review Thật Việc Thật",
         "adspower_id": "k1iha8q0",
         "folder_name": "Review thật việc thật",
-        "progress_file": r"C:\Affiliate\zalo_rtvt_schedule_progress.json",
-        "plan_file": r"C:\Affiliate\zalo_rtvt_schedule_plan.json",
+        "progress_file": os.path.join(AFFILIATE_ROOT, "zalo_rtvt_schedule_progress.json"),
+        "plan_file": os.path.join(AFFILIATE_ROOT, "zalo_rtvt_schedule_plan.json"),
         "default_tags": ["reviewthatviecthat", "giadungthongminh", "meovatcuocsong", "shopeeaffiliate"],
         "skip_dots": ["đợt 1"]
     }
@@ -77,10 +79,10 @@ def get_video_da_dang_root(brand_key: str) -> Optional[str]:
         return None
     fname = cfg["folder_name"]
     candidates = [
-        os.path.join(r"C:\Affiliate", fname, "Video_việt_hóa", "video đã đăng"),
-        os.path.join(r"C:\Affiliate", fname, "video_việt_hóa", "video đã đăng"),
-        os.path.join(r"C:\Affiliate", fname, "Video_việt_hóa", "Video đã đăng"),
-        os.path.join(r"C:\Affiliate", fname, "video_việt_hóa", "Video đã đăng"),
+        os.path.join(AFFILIATE_ROOT, fname, "Video_việt_hóa", "video đã đăng"),
+        os.path.join(AFFILIATE_ROOT, fname, "video_việt_hóa", "video đã đăng"),
+        os.path.join(AFFILIATE_ROOT, fname, "Video_việt_hóa", "Video đã đăng"),
+        os.path.join(AFFILIATE_ROOT, fname, "video_việt_hóa", "Video đã đăng"),
     ]
     for c in candidates:
         if os.path.exists(c):
@@ -410,7 +412,7 @@ def find_metadata_for_video(video_path: str, folder_name: str, csv_path: str, de
             break
 
     # 1. Tra cứu upload_tasks_history.json (Ưu tiên cao nhất)
-    history_path = r"C:\Affiliate\post1\POST\config\upload_tasks_history.json"
+    history_path = os.path.join(AFFILIATE_ROOT, "post1", "POST", "config", "upload_tasks_history.json")
     if os.path.exists(history_path):
         try:
             with open(history_path, "r", encoding="utf-8") as f:
@@ -669,7 +671,7 @@ class ZaloChannelScheduler:
 
         # Tải danh sách video đã đăng thực tế trên Zalo để đối soát loại bỏ
         zalo_scraped_titles = []
-        zalo_scraped_file = r"C:\Affiliate\post1\scratch\zalo_all_scraped_videos.json"
+        zalo_scraped_file = os.path.join(AFFILIATE_ROOT, "post1", "scratch", "zalo_all_scraped_videos.json")
         if os.path.exists(zalo_scraped_file):
             try:
                 with open(zalo_scraped_file, "r", encoding="utf-8") as zf:
@@ -798,13 +800,100 @@ class ZaloChannelScheduler:
             item["schedule_minute"] = slot["minute"]
             item["schedule_display"] = slot["display"]
 
-        # 4. Kết nối CDP của AdsPower
+        # 4. Phân luồng: Trình duyệt native (Chrome/Safari/Edge) hoặc CDP AdsPower
         if self.cancel_requested:
             with self._lock:
                 self.status = "CANCELLED"
                 self.message = "Đã dừng trước khi kết nối trình duyệt."
             return
 
+        native_browser = CHANNEL_NATIVE_BROWSERS.get(self.brand_key)
+        if native_browser:
+            self.log(f"🌐 Kênh '{self.brand_key}' -> Chạy tự động bằng trình duyệt native '{native_browser}' (Chạy ngầm hoàn toàn, không chiếm màn hình Chrome)...")
+            for i, item in enumerate(selected_videos, 1):
+                if self.cancel_requested:
+                    self.log(f"🛑 Đã nhận lệnh HỦY trước video {i}/{len(selected_videos)}. Dừng ngay!")
+                    with self._lock:
+                        self.status = "CANCELLED"
+                        self.message = f"Đã dừng tại video {i-1}/{len(selected_videos)}"
+                    return
+
+                with self._lock:
+                    self.current_idx = i
+                    self.current_video = item["folder"]
+                    self.current_step = f"Đang chuẩn bị sản phẩm cho video [{i}/{len(selected_videos)}]..."
+                    self.message = f"Đang lên lịch video {i}/{len(selected_videos)}: {item['folder']}"
+
+                self.log(f"\n🎬 [{i}/{len(selected_videos)}] {item['dot']} / {item['folder']}")
+                self.log(f"   📅 Lịch đăng: {item['schedule_display']}")
+
+                csv_path = item["csv_path"]
+                v_path = item["video_path"]
+                title, tags = find_metadata_for_video(v_path, item["folder"], csv_path, default_tags)
+                item["title"] = title
+                item["tags"] = tags
+                self.log(f"   📝 Tiêu đề: {title[:65]}...")
+
+                products = extract_products_unified(csv_path, v_path)
+                for p in products:
+                    if p.get("title", "").startswith("Sản phẩm gia dụng tiện ích") and title:
+                        p["title"] = clean_video_title(title)[:120]
+
+                self.log(f"   📦 Có {len(products)} sản phẩm hợp lệ trong CSV.")
+                sched_time_str = f"{item['schedule_date']} {item['schedule_hour']:02d}:{item['schedule_minute']:02d}"
+
+                with self._lock:
+                    self.current_step = f"Đang tải video & hẹn giờ ({item['schedule_display']})..."
+
+                res = upload_zalo_native_browser(
+                    video_path=v_path,
+                    title=title,
+                    caption="",
+                    tags=tags,
+                    brand_key=self.brand_key,
+                    browser_name=native_browser,
+                    log_cb=self.log,
+                    auto_publish=True,
+                    schedule_time=sched_time_str,
+                    products=products
+                )
+
+                if res.get("success"):
+                    progress[item["item_key"]] = "SUCCESS"
+                    try:
+                        with open(progress_file, "w", encoding="utf-8") as pf:
+                            json.dump(progress, pf, ensure_ascii=False, indent=2)
+                    except Exception as pe:
+                        self.log(f"   ⚠️ Lỗi lưu progress: {pe}")
+                    
+                    try:
+                        current_plan = []
+                        if os.path.exists(plan_file):
+                            with open(plan_file, "r", encoding="utf-8") as f:
+                                current_plan = json.load(f)
+                        current_plan.append(item)
+                        with open(plan_file, "w", encoding="utf-8") as f:
+                            json.dump(current_plan, f, ensure_ascii=False, indent=2)
+                    except Exception:
+                        pass
+
+                    self.log(f"   ✅ HOÀN TẤT HẸN GIỜ: {item['folder']} -> {item['schedule_display']}")
+                else:
+                    self.log(f"   ❌ Hẹn giờ thất bại: {item['folder']} - {res.get('error')}")
+
+                # Nghỉ ngắn giữa các video
+                for _ in range(3):
+                    if self.cancel_requested:
+                        break
+                    await asyncio.sleep(1.0)
+
+            with self._lock:
+                self.status = "COMPLETED"
+                self.current_step = "Đã hoàn tất tất cả video!"
+                self.message = f"Đã hoàn thành hẹn giờ {len(selected_videos)}/{len(selected_videos)} video Zalo!"
+            return
+
+        # 4. Kết nối CDP của AdsPower (Fallback)
         with self._lock:
             self.current_step = f"Đang kết nối AdsPower profile {adspower_id}..."
         cdp_port = get_adspower_cdp_port(adspower_id, log_cb=self.log)

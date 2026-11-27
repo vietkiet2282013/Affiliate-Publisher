@@ -23,6 +23,17 @@ import requests
 import websockets
 from typing import Dict, Any, Optional
 
+try:
+    from hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+except ImportError:
+    try:
+        from .hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+    except ImportError:
+        def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
+            return re.sub(r'[^a-zA-Z0-9]', '', str(text or ''))
+        def sanitize_caption_hashtags(text: str) -> str:
+            return text
+
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -36,13 +47,17 @@ try:
         INSTANCES,
         load_custom_keys,
         extract_dynamic_token,
-        get_actual_port
+        get_actual_port,
+        is_instance_running,
+        ensure_instance_running
     )
 except ImportError:
     INSTANCES = []
     load_custom_keys = lambda: {}
     extract_dynamic_token = lambda inst: inst.get("token", "")
     get_actual_port = lambda inst: inst.get("default_port", 50325)
+    is_instance_running = lambda inst: (False, 50325)
+    ensure_instance_running = lambda inst: (False, 50325)
 
 
 def get_adspower_cdp_port(adspower_id: Optional[str] = None, api_port: int = 50325, log_cb=None) -> Optional[int]:
@@ -67,7 +82,23 @@ def get_adspower_cdp_port(adspower_id: Optional[str] = None, api_port: int = 503
 
         if target_inst:
             inst_name = target_inst.get("name", "AdsPower")
-            actual_port = get_actual_port(target_inst)
+            
+            # Tự động mở App AdsPower nếu chưa mở
+            alive, live_port = is_instance_running(target_inst)
+            if not alive:
+                log(f"🚀 [AdsPower {inst_name}] App chưa mở. Đang tự động mở App AdsPower...")
+                ok, live_port = ensure_instance_running(target_inst)
+                if not ok:
+                    log(f"❌ Không thể khởi chạy App AdsPower {inst_name} trên máy!")
+                    return None
+                actual_port = live_port
+            else:
+                actual_port = live_port or get_actual_port(target_inst)
+
+            if not actual_port:
+                log(f"❌ Không tìm thấy cổng LocalAPI đang hoạt động cho {inst_name}!")
+                return None
+
             token = extract_dynamic_token(target_inst) or target_inst.get("token", "")
             api_key = custom_keys.get(target_inst.get("key", ""), "")
             headers = {}
@@ -96,19 +127,46 @@ def get_adspower_cdp_port(adspower_id: Optional[str] = None, api_port: int = 503
                 log(f"⚠️ Kiểm tra active profile {adspower_id} trên {inst_name} lỗi: {e}")
 
             # Nếu chưa active, thử khởi động profile
-            log(f"🚀 [AdsPower {inst_name}] Đang khởi động profile '{adspower_id}' qua cổng {actual_port}...")
+            log(f"🚀 [AdsPower {inst_name}] Đang khởi động profile '{adspower_id}' ngầm (headless) qua cổng {actual_port}...")
             try:
+                launch_args = json.dumps([
+                    "--disable-gpu",
+                    "--mute-audio",
+                    "--renderer-process-limit=2",
+                    "--disable-background-timer-throttling",
+                    "--disable-backgrounding-occluded-windows",
+                    "--disable-renderer-backgrounding",
+                    "--window-position=3500,3500",
+                    "--window-size=1280,900",
+                    "--no-startup-window"
+                ])
+                params = {
+                    "user_id": adspower_id,
+                    "open_tabs": 1,
+                    "headless": 1,
+                    "launch_args": launch_args
+                }
                 r_start = requests.get(
                     f"{base_url}/api/v1/browser/start",
-                    params={"user_id": adspower_id, "open_tabs": 1},
+                    params=params,
                     headers=headers,
                     timeout=30
                 )
                 d_start = r_start.json()
+                if d_start.get("code") != 0:
+                    params.pop("headless", None)
+                    r_start = requests.get(
+                        f"{base_url}/api/v1/browser/start",
+                        params=params,
+                        headers=headers,
+                        timeout=30
+                    )
+                    d_start = r_start.json()
+
                 if d_start.get("code") == 0:
                     port = d_start.get("data", {}).get("debug_port")
                     if port:
-                        log(f"⚡ [AdsPower {inst_name}] Profile '{adspower_id}' đã khởi động tại cổng CDP {port}")
+                        log(f"⚡ [AdsPower {inst_name}] Profile '{adspower_id}' đã khởi động ngầm tại cổng CDP {port}")
                         return int(port)
                 else:
                     log(f"⚠️ Khởi động profile {adspower_id} thất bại: {d_start.get('msg')}")
@@ -185,6 +243,52 @@ def get_adspower_cdp_port(adspower_id: Optional[str] = None, api_port: int = 503
     return None
 
 
+def stop_adspower_browser(adspower_id: str, log_cb=None) -> bool:
+    """Đóng profile AdsPower ngay lập tức để giải phóng 100% RAM & GPU."""
+    if not adspower_id:
+        return False
+    def log(msg):
+        if log_cb:
+            log_cb(msg)
+        else:
+            print(msg)
+
+    target_inst = None
+    for inst in INSTANCES:
+        if adspower_id in inst.get("profiles", []):
+            target_inst = inst
+            break
+    candidates = [target_inst] if target_inst else INSTANCES
+    custom_keys = load_custom_keys()
+    for inst in candidates:
+        if not inst:
+            continue
+        try:
+            actual_port = get_actual_port(inst)
+            if not actual_port:
+                continue
+            token = extract_dynamic_token(inst) or inst.get("token", "")
+            api_key = custom_keys.get(inst.get("key", ""), "")
+            headers = {}
+            if token:
+                headers["login-token"] = token
+            if api_key:
+                headers["api-key"] = api_key
+            r = requests.get(
+                f"http://127.0.0.1:{actual_port}/api/v1/browser/stop",
+                params={"user_id": adspower_id},
+                headers=headers,
+                timeout=6
+            )
+            d = r.json()
+            if d.get("code") == 0:
+                log(f"🛑 [AdsPower] Đã đóng profile '{adspower_id}' thành công (giải phóng RAM/GPU)!")
+                return True
+        except Exception:
+            pass
+    return False
+
+
 class CDPClient:
     """Direct Chrome DevTools Protocol client over WebSocket."""
     def __init__(self, ws):
@@ -206,49 +310,53 @@ class CDPClient:
                     raise Exception(f"CDP Error in {method}: {resp['error']}")
                 return resp.get("result", {})
 
-    async def eval(self, expr: str, await_promise: bool = False) -> Any:
-        res = await self.call("Runtime.evaluate", {
-            "expression": expr,
-            "returnByValue": True,
-            "awaitPromise": await_promise
-        })
-        val = res.get("result", {})
-        if val.get("subtype") == "error":
-            raise Exception(f"JS Error: {val.get('description')}")
-        return val.get("value")
+    async def eval(self, expr: str, await_promise: bool = False, max_retries: int = 4) -> Any:
+        for attempt in range(max_retries):
+            try:
+                res = await self.call("Runtime.evaluate", {
+                    "expression": expr,
+                    "returnByValue": True,
+                    "awaitPromise": await_promise
+                })
+                val = res.get("result", {})
+                if val.get("subtype") == "error":
+                    raise Exception(f"JS Error: {val.get('description')}")
+                return val.get("value")
+            except Exception as e:
+                err_str = str(e)
+                if ("Cannot find default execution context" in err_str or "-32000" in err_str) and attempt < max_retries - 1:
+                    await asyncio.sleep(0.6)
+                    continue
+                raise
 
     async def insert_text(self, text: str):
         await self.call("Input.insertText", {"text": text})
 
 
 def format_tiktok_title_and_tags(title: str, caption: str, tags: list, max_hashtags: int = 4) -> str:
-    """Định dạng tiêu đề và tối đa 4 hashtag cho TikTok Studio."""
+    """Định dạng tiêu đề và tối đa 4 hashtag 100% KHÔNG DẤU cho TikTok Studio."""
     import re
-    existing_in_title = re.findall(r'#\w+', title or '')
+    existing_in_title = re.findall(r'#[\w\u0080-\uffff]+', title or '')
     candidate_tags = []
     for t in existing_in_title:
-        clean_t = t.strip()
-        if clean_t.lower() not in [x.lower() for x in candidate_tags]:
-            candidate_tags.append(clean_t)
+        c = to_clean_hashtag(t)
+        if c and c.lower() not in [x.lower().lstrip('#') for x in candidate_tags]:
+            candidate_tags.append(f"#{c}")
             
     if tags:
         for t in tags:
             if not t:
                 continue
-            t_str = str(t).strip()
-            if not t_str.startswith('#'):
-                t_clean = re.sub(r'[^\w]', '', t_str)
-                if t_clean:
-                    t_str = '#' + t_clean
-            if t_str and t_str.startswith('#') and len(t_str) > 1:
-                if t_str.lower() not in [x.lower() for x in candidate_tags]:
-                    candidate_tags.append(t_str)
+            c = to_clean_hashtag(t)
+            if c and c.lower() not in [x.lower().lstrip('#') for x in candidate_tags]:
+                candidate_tags.append(f"#{c}")
                     
     if len(candidate_tags) < max_hashtags and caption:
-        cap_tags = re.findall(r'#\w+', caption)
+        cap_tags = re.findall(r'#[\w\u0080-\uffff]+', caption)
         for ct in cap_tags:
-            if ct.lower() not in [x.lower() for x in candidate_tags]:
-                candidate_tags.append(ct)
+            c = to_clean_hashtag(ct)
+            if c and c.lower() not in [x.lower().lstrip('#') for x in candidate_tags]:
+                candidate_tags.append(f"#{c}")
 
     final_tags = candidate_tags[:max_hashtags]
     clean_title = (title or '').strip()
@@ -269,9 +377,9 @@ async def _async_upload_tiktok_flow(
     log,
     as_draft: bool = False
 ) -> Dict[str, Any]:
-    log("🌐 Đang mở trang TikTok Studio Upload trên tab mới...")
+    log("🌐 Đang mở TikTok Studio (https://www.tiktok.com/tiktokstudio/content) trên tab mới...")
     new_tab = requests.put(
-        f"http://127.0.0.1:{cdp_port}/json/new?https://www.tiktok.com/tiktokstudio/upload",
+        f"http://127.0.0.1:{cdp_port}/json/new?https://www.tiktok.com/tiktokstudio/content",
         timeout=10
     ).json()
     page_id = new_tab["id"]
@@ -285,14 +393,14 @@ async def _async_upload_tiktok_flow(
         await client.call("Runtime.enable")
 
         # 1. Chờ trang tải và kiểm tra trạng thái login
-        log("  ⏳ Đang kết nối giao diện TikTok Studio...")
+        log("  ⏳ Đang kết nối giao diện TikTok Studio (https://www.tiktok.com/tiktokstudio/content)...")
         is_login_page = False
         for _ in range(25):
             url = await client.eval("window.location.href") or ""
             if "login" in url.lower():
                 is_login_page = True
                 break
-            if "tiktokstudio/upload" in url.lower():
+            if "tiktokstudio" in url.lower():
                 break
             await asyncio.sleep(1)
 
@@ -300,10 +408,43 @@ async def _async_upload_tiktok_flow(
             log("⚠️ Phát hiện trang Đăng nhập TikTok! Vui lòng đăng nhập tài khoản TikTok trên profile này trước.")
             return {"success": False, "error": "Tài khoản TikTok chưa đăng nhập trên profile AdsPower này."}
 
-        # 2. Đóng modal cảnh báo bản nháp dở dang nếu có
+        # 2. Nếu đang ở trang Content, bấm nút 'Tải lên' / 'Upload' để sang giao diện đăng video
+        current_url = await client.eval("window.location.href") or ""
+        if "tiktokstudio/upload" not in current_url.lower():
+            log("  👉 Đang tìm và bấm nút 'Tải lên' trên trang Content...")
+            clicked_upload = False
+            for _wait_btn in range(15):
+                clicked_upload = await client.eval('''(() => {
+                    const btn = Array.from(document.querySelectorAll('button, a, div[role="button"]')).find(b => {
+                        const t = (b.innerText || '').trim().toLowerCase();
+                        return t === 'tải lên' || t === 'upload' || (b.href && b.href.includes('upload'));
+                    });
+                    if (btn) {
+                        btn.click();
+                        return true;
+                    }
+                    return false;
+                })()''')
+                if clicked_upload:
+                    log("  ✓ Đã bấm nút 'Tải lên' thành công!")
+                    break
+                await asyncio.sleep(1)
+
+            # Chờ chuyển sang trang upload, fallback điều hướng trực tiếp nếu cần
+            for _wait_nav in range(6):
+                u = await client.eval("window.location.href") or ""
+                if "upload" in u.lower():
+                    break
+                await asyncio.sleep(1)
+            else:
+                log("  ℹ️ Đang điều hướng trực tiếp tới giao diện Upload TikTok Studio...")
+                await client.eval("window.location.href = 'https://www.tiktok.com/tiktokstudio/upload?from=creator_center&tab=video'")
+                await asyncio.sleep(2)
+
+        # 3. Đóng modal cảnh báo bản nháp dở dang nếu có
         try:
             dismissed = await client.eval('''(() => {
-                const btns = Array.from(document.querySelectorAll('button'));
+                const btns = Array.from(document.querySelectorAll('button, div[role="button"]'));
                 const discard = btns.find(b => {
                     const t = (b.innerText || '').toLowerCase();
                     return t.includes('hủy bỏ') || t.includes('discard');
@@ -320,10 +461,10 @@ async def _async_upload_tiktok_flow(
         except Exception:
             pass
 
-        # 3. Chờ file input xuất hiện và nạp video
+        # 4. Chờ file input xuất hiện và nạp video
         log(f"📤 Đang tìm ô nạp file video: {os.path.basename(video_path)}...")
         file_input_found = False
-        for _ in range(20):
+        for _ in range(25):
             has_input = await client.eval("!!document.querySelector('input[type=\"file\"]')")
             if has_input:
                 file_input_found = True
@@ -348,10 +489,10 @@ async def _async_upload_tiktok_flow(
         })
         log("  ⏳ Đã nạp file video vào TikTok Studio. Đang chờ giao diện biên tập...")
 
-        # 4. Chờ khung soạn thảo xuất hiện
+        # 5. Chờ khung soạn thảo xuất hiện
         log("📝 Đang tìm khung soạn thảo mô tả & hashtag...")
         editor_found = False
-        for _ in range(40):
+        for _ in range(45):
             await asyncio.sleep(1)
             has_editor = await client.eval('''(() => {
                 const ed = document.querySelector('div[contenteditable="true"], .public-DraftEditor-content');
@@ -364,7 +505,7 @@ async def _async_upload_tiktok_flow(
         if not editor_found:
             return {"success": False, "error": "Không tìm thấy khung soạn thảo mô tả trên TikTok Studio sau khi upload video!"}
 
-        # 5. Lấy tọa độ và click chuột thực tế (native mouse click) để kích hoạt con trỏ soạn thảo TikTok
+        # 6. Lấy tọa độ và click chuột thực tế (native mouse click) để kích hoạt con trỏ soạn thảo TikTok
         await asyncio.sleep(1)
         rect = await client.eval('''(() => {
             const ed = document.querySelector('div[contenteditable="true"], .public-DraftEditor-content');
@@ -379,7 +520,7 @@ async def _async_upload_tiktok_flow(
             await client.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": rect["x"], "y": rect["y"], "button": "left", "clickCount": 1})
         await asyncio.sleep(0.3)
 
-        # 6. Chọn toàn bộ nội dung mặc định và xóa sạch bằng nhiều cơ chế phối hợp (DOM Selection + execCommand + CDP Backspace)
+        # 7. Chọn toàn bộ nội dung mặc định và xóa sạch bằng nhiều cơ chế phối hợp (DOM Selection + execCommand + CDP Backspace)
         log("🧹 Đang chọn toàn bộ và xóa sạch tên file video mặc định trong khung mô tả...")
         for _attempt in range(3):
             # Cách 1: Thử xóa bằng JavaScript Selection API & execCommand
@@ -445,7 +586,7 @@ async def _async_upload_tiktok_flow(
             if is_empty:
                 break
 
-        # 7. Gõ nội dung Tiêu đề, Mô tả và Hashtags trực tiếp qua CDP Input.insertText
+        # 8. Gõ nội dung Tiêu đề, Mô tả và Hashtags trực tiếp qua CDP Input.insertText
         log(f"✍️ Đang điền nội dung vào khung mô tả ({len(full_content)} ký tự)...")
         await client.insert_text(full_content)
         await asyncio.sleep(1)
@@ -465,12 +606,12 @@ async def _async_upload_tiktok_flow(
         else:
             log("  ✅ Đã điền xong nội dung tiêu đề và hashtag.")
 
-        # 7. HOAN TAT HOAC LUU NHAP (AS DRAFT)
+        # 9. HOÀN TẤT: LƯU BẢN NHÁP (AS DRAFT) HOẶC ĐỂ TAY
         if as_draft:
             log("💾 Yêu cầu lưu dưới dạng BẢN NHÁP (Draft). Đang tìm nút 'Lưu bản nháp' / 'Save draft'...")
             for _wait in range(90):
                 can_save = await client.eval('''(() => {
-                    const btns = Array.from(document.querySelectorAll("button"));
+                    const btns = Array.from(document.querySelectorAll("button, div[role='button']"));
                     const draftBtn = btns.find(b => {
                         const t = (b.innerText || "").trim().toLowerCase();
                         return (t.includes("lưu bản nháp") || t.includes("lưu nháp") || t.includes("save draft"));
@@ -484,7 +625,7 @@ async def _async_upload_tiktok_flow(
                 await asyncio.sleep(1)
 
             clicked = await client.eval('''(() => {
-                const btns = Array.from(document.querySelectorAll("button"));
+                const btns = Array.from(document.querySelectorAll("button, div[role='button']"));
                 const draftBtn = btns.find(b => {
                     const t = (b.innerText || "").trim().toLowerCase();
                     return (t.includes("lưu bản nháp") || t.includes("lưu nháp") || t.includes("save draft"));
@@ -497,13 +638,44 @@ async def _async_upload_tiktok_flow(
             })()''')
 
             if clicked:
-                log("  👉 Đã nhấn nút 'Lưu bản nháp'! Đang chờ TikTok xử lý lưu...")
-                await asyncio.sleep(6)
+                log("  👉 Đã nhấn nút 'Lưu bản nháp'! Đang theo dõi tiến trình lưu & popup bản quyền...")
+                # Theo dõi popup bản quyền ("Vẫn lưu" / "Save anyway") trong 15s
+                for _step in range(30):
+                    await asyncio.sleep(0.5)
+                    try:
+                        chk_pop = await client.eval('''(() => {
+                            const btns = Array.from(document.querySelectorAll("button, div[role='button']"));
+                            const saveAnyway = btns.find(b => {
+                                const t = (b.innerText || "").trim().toLowerCase();
+                                return t === "vẫn lưu" || t === "save anyway" || t.includes("vẫn lưu");
+                            });
+                            if (saveAnyway && (saveAnyway.offsetParent !== null || saveAnyway.getBoundingClientRect().width > 0)) {
+                                saveAnyway.click();
+                                return { clicked: true, text: saveAnyway.innerText };
+                            }
+                            return { clicked: false };
+                        })()''')
+                        if chk_pop and chk_pop.get("clicked"):
+                            log(f"     -> Đã bấm '{chk_pop.get('text')}' trên popup xác nhận bản quyền!")
+                            break
+                    except Exception:
+                        pass
+
+                await asyncio.sleep(3)
                 log("  ✅ Đã lưu bản nháp thành công trên TikTok Studio!")
+
+                # Chuyển hướng tab về https://www.tiktok.com/tiktokstudio/content theo yêu cầu người dùng
+                try:
+                    log("  🌐 Đang chuyển hướng tab về trang Quản lý nội dung (https://www.tiktok.com/tiktokstudio/content)...")
+                    await client.eval("window.location.href = 'https://www.tiktok.com/tiktokstudio/content'")
+                    await asyncio.sleep(2.5)
+                except Exception:
+                    pass
+
                 return {
                     "success": True,
                     "mode": "draft",
-                    "message": "Đã lưu bản nháp video thành công trên TikTok Studio!",
+                    "message": "Đã lưu bản nháp video thành công trên TikTok Studio (Content Manager)!",
                     "full_content": full_content
                 }
             else:

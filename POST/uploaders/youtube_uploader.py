@@ -13,6 +13,17 @@ socket.getaddrinfo = _getaddrinfo_ipv4
 import re
 import datetime
 from typing import Optional, Dict, Any, List, Callable
+
+try:
+    from hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+except ImportError:
+    try:
+        from .hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+    except ImportError:
+        def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
+            return re.sub(r'[^a-zA-Z0-9]', '', str(text or ''))
+        def sanitize_caption_hashtags(text: str) -> str:
+            return text
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -130,7 +141,10 @@ class YouTubeShortsUploader:
         self.last_error = ""
 
     def _log(self, msg: str, log_cb: Optional[Callable[[str], None]] = None):
-        print(msg, flush=True)
+        try:
+            print(msg, flush=True)
+        except Exception:
+            pass
         if log_cb and callable(log_cb):
             try:
                 log_cb(msg)
@@ -284,13 +298,76 @@ class YouTubeShortsUploader:
                 self._log(f"❌ {self.last_error}", log_cb)
                 return {"success": False, "error": self.last_error}
 
-        clean_title = clean_yt_comment_ctas(title)
-        if "#Shorts" not in clean_title and "#shorts" not in clean_title:
-            clean_title = f"{clean_title} #Shorts"
+        # Chuẩn hóa title: bắt buộc phải có nội dung văn bản thực tế, không được chỉ có mỗi hashtag
+        clean_title = clean_yt_comment_ctas(str(title).strip()) if title and str(title).strip() not in ("None", "null") else ""
+        non_tag_words = [w for w in clean_title.split() if not w.startswith("#")]
+        if not non_tag_words:
+            # Thử lấy từ ai_metadata.json trong thư mục video
+            v_dir = os.path.dirname(os.path.abspath(video_path))
+            meta_path = os.path.join(v_dir, "ai_metadata.json")
+            if os.path.exists(meta_path):
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as mf:
+                        m_data = json.load(mf)
+                        m_title = m_data.get("title", "").strip()
+                        if m_title:
+                            clean_title = clean_yt_comment_ctas(m_title)
+                            non_tag_words = [w for w in clean_title.split() if not w.startswith("#")]
+                except Exception:
+                    pass
 
-        tags = tags or ["Shorts", "Review", "Viral", "Trending"]
+        if not non_tag_words:
+            # Fallback lấy từ tên file/folder video
+            v_base = os.path.splitext(os.path.basename(video_path))[0]
+            v_clean = re.sub(r'^\d+[\s_-]*', '', v_base).strip()
+            clean_title = v_clean if v_clean else "Review Sản Phẩm Hay"
 
-        full_desc = clean_yt_comment_ctas(self.clean_and_space_description(description, None))
+        # Loại bỏ các ký tự bị cấm bởi YouTube (< và >)
+        clean_title = clean_title.replace("<", "").replace(">", "").strip()
+
+        # Đảm bảo có #Shorts và tuyệt đối không bao giờ vượt quá 100 ký tự (YouTube 400 invalidTitle)
+        has_shorts = bool(re.search(r'#shorts\b', clean_title, re.IGNORECASE))
+        if not has_shorts:
+            if len(clean_title) > 92:
+                words = clean_title.split()
+                trimmed = ""
+                for w in words:
+                    cand = f"{trimmed} {w}".strip()
+                    if len(cand) <= 92:
+                        trimmed = cand
+                    else:
+                        break
+                clean_title = (trimmed if trimmed else clean_title[:92].strip()) + " #Shorts"
+            else:
+                clean_title = f"{clean_title} #Shorts"
+        else:
+            if len(clean_title) > 100:
+                words = [w for w in clean_title.split() if w.lower() not in ('#shorts', '#short')]
+                trimmed = ""
+                for w in words:
+                    cand = f"{trimmed} {w}".strip()
+                    if len(cand) <= 92:
+                        trimmed = cand
+                    else:
+                        break
+                clean_title = (trimmed if trimmed else "Review Sản Phẩm Hay") + " #Shorts"
+
+        clean_title = sanitize_caption_hashtags(clean_title)
+        clean_title = clean_title.replace("<", "").replace(">", "").strip()[:100]
+
+        if tags:
+            clean_tags = []
+            seen_t = set()
+            for t in tags:
+                ct = to_clean_hashtag(t)
+                if ct and ct.lower() not in seen_t:
+                    seen_t.add(ct.lower())
+                    clean_tags.append(ct)
+            tags = clean_tags or ["Shorts", "Review", "Viral", "Trending"]
+        else:
+            tags = ["Shorts", "Review", "Viral", "Trending"]
+
+        full_desc = sanitize_caption_hashtags(clean_yt_comment_ctas(self.clean_and_space_description(description, None)))
 
         status_dict = {
             "selfDeclaredMadeForKids": False
@@ -317,7 +394,7 @@ class YouTubeShortsUploader:
         self._log(f"[YouTube Shorts] 📁 Tệp: {os.path.basename(video_path)} | {file_size / (1024*1024):.2f} MB", log_cb)
 
         try:
-            media = MediaFileUpload(video_path, chunksize=1024*1024*16, resumable=True)
+            media = MediaFileUpload(video_path, chunksize=1024*1024*4, resumable=True)
             request = self.youtube.videos().insert(
                 part="snippet,status",
                 body=body,
@@ -335,6 +412,28 @@ class YouTubeShortsUploader:
                         self._log(f"  ⏳ Tiến trình tải lên YouTube: {pct}%", log_cb)
                     retries = 0
                 except Exception as e:
+                    # Kiểm tra lỗi HttpError từ Google API
+                    try:
+                        from googleapiclient.errors import HttpError
+                        if isinstance(e, HttpError):
+                            st = e.resp.status if hasattr(e, "resp") and hasattr(e.resp, "status") else getattr(e, "status_code", 0)
+                            if st in (400, 401, 403, 404):
+                                try:
+                                    err_json = json.loads(e.content.decode("utf-8"))
+                                    err_detail = err_json.get("error", {}).get("message") or str(e)
+                                except Exception:
+                                    err_detail = str(e)
+                                if st == 403 and ("quota" in err_detail.lower() or "quotaexceeded" in err_detail.lower()):
+                                    self.last_error = "Tài khoản YouTube đã hết hạn ngạch (quota) upload trong ngày!"
+                                elif st == 400:
+                                    self.last_error = f"Lỗi metadata video YouTube (400): {err_detail}"
+                                else:
+                                    self.last_error = f"Lỗi YouTube API ({st}): {err_detail}"
+                                self._log(f"❌ {self.last_error}", log_cb)
+                                return {"success": False, "error": self.last_error}
+                    except ImportError:
+                        pass
+
                     retries += 1
                     err_str = str(e).lower()
                     if "quotaexceeded" in err_str or "quota" in err_str or "403" in err_str:
@@ -343,7 +442,8 @@ class YouTubeShortsUploader:
                         return {"success": False, "error": self.last_error}
                     if retries > 10:
                         raise e
-                    self._log(f"  ⚠️ Mạng gián đoạn ({e}), tự động kết nối lại lần {retries}/10 sau 3s...", log_cb)
+                    err_display = str(e) or repr(e) or type(e).__name__
+                    self._log(f"  ⚠️ Mạng gián đoạn ({err_display}), tự động kết nối lại lần {retries}/10 sau 3s...", log_cb)
                     time.sleep(3)
 
             video_id = response.get("id")
@@ -357,10 +457,24 @@ class YouTubeShortsUploader:
             return {"success": True, "video_id": video_id, "shorts_url": shorts_url, "publish_at": publish_at}
 
         except Exception as e:
+            try:
+                from googleapiclient.errors import HttpError
+                if isinstance(e, HttpError):
+                    try:
+                        err_json = json.loads(e.content.decode("utf-8"))
+                        err_detail = err_json.get("error", {}).get("message") or str(e)
+                    except Exception:
+                        err_detail = str(e)
+                    self.last_error = f"Lỗi đăng video lên YouTube ({getattr(e.resp, 'status', 400)}): {err_detail}"
+                    self._log(f"❌ {self.last_error}", log_cb)
+                    return {"success": False, "error": self.last_error}
+            except ImportError:
+                pass
             err_str = str(e).lower()
             if "quotaexceeded" in err_str or "quota" in err_str or "403" in err_str:
                 self.last_error = "Tài khoản YouTube đã hết hạn ngạch (quota) upload trong ngày!"
             else:
-                self.last_error = f"Lỗi đăng video lên YouTube: {e}"
+                err_detail = str(e) or repr(e) or type(e).__name__
+                self.last_error = f"Lỗi đăng video lên YouTube: {err_detail}"
             self._log(f"❌ {self.last_error}", log_cb)
             return {"success": False, "error": self.last_error}

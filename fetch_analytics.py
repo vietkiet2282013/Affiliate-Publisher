@@ -24,7 +24,9 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 
-POST_DIR = r"c:\Affiliate\post1\POST"
+_FA_DIR = os.path.dirname(os.path.abspath(__file__))
+_LOCAL_POST_DIR = os.path.join(_FA_DIR, "POST")
+POST_DIR = _LOCAL_POST_DIR if os.path.exists(_LOCAL_POST_DIR) else r"c:\Affiliate\post1\POST"
 
 SCOPES = [
 
@@ -558,6 +560,18 @@ def check_single_affiliate_url(url):
 
 
 
+def _empty_affiliate_health(status: str = "NO_LINKS") -> dict:
+    """Trả về cấu trúc mặc định cho kết quả kiểm tra affiliate link."""
+    return {
+        "status": status,
+        "total_links": 0,
+        "broken_count": 0,
+        "ok_count": 0,
+        "links": [],
+        "broken_links": [],
+    }
+
+
 def check_texts_for_affiliate_health(texts_list):
 
     """
@@ -612,21 +626,7 @@ def check_texts_for_affiliate_health(texts_list):
 
     if not found_urls:
 
-        return {
-
-            "status": "NO_LINKS",
-
-            "total_links": 0,
-
-            "broken_count": 0,
-
-            "ok_count": 0,
-
-            "links": [],
-
-            "broken_links": []
-
-        }
+        return _empty_affiliate_health("NO_LINKS")
 
 
 
@@ -1122,6 +1122,20 @@ def record_api_published_video(video_id, platform, brand_key=None, title=None, a
 
     }
 
+    try:
+        from db_manager import db
+        db.record_published_video(
+            video_id=vid_str,
+            platform=platform,
+            brand_key=brand_key,
+            title=title or "",
+            app_name=app_name,
+            url=url or "",
+            sync_json=False
+        )
+    except Exception as _e_sql:
+        pass
+
     if url and str(url) != vid_str:
 
         registry[str(url)] = registry[vid_str]
@@ -1144,7 +1158,7 @@ def record_api_published_video(video_id, platform, brand_key=None, title=None, a
 
 
 
-def fetch_youtube_videos(brand_key, brand_cfg, max_results=None):
+def fetch_youtube_videos(brand_key, brand_cfg, max_results=None, check_link_health=True):
 
     yt_conf = brand_cfg.get("youtube", {})
 
@@ -1376,7 +1390,7 @@ def fetch_youtube_videos(brand_key, brand_cfg, max_results=None):
 
             # Kiểm tra trạng thái liên kết affiliate trong comment / mô tả video
 
-            aff_health = check_texts_for_affiliate_health(comment_texts)
+            aff_health = check_texts_for_affiliate_health(comment_texts) if check_link_health else _empty_affiliate_health("SKIPPED")
 
 
 
@@ -1786,7 +1800,7 @@ def fetch_threads_videos(brand_key, brand_cfg, max_results=None):
 
 
 
-def fetch_facebook_videos(brand_key, brand_cfg, max_results=None):
+def fetch_facebook_videos(brand_key, brand_cfg, max_results=None, check_link_health=True):
 
     fb_cfg = brand_cfg.get("facebook", {})
 
@@ -2010,7 +2024,7 @@ def fetch_facebook_videos(brand_key, brand_cfg, max_results=None):
 
             comment_texts = [desc]
 
-            if comments > 0:
+            if check_link_health and comments > 0:
 
                 try:
 
@@ -2052,7 +2066,7 @@ def fetch_facebook_videos(brand_key, brand_cfg, max_results=None):
 
             # Kiểm tra trạng thái liên kết affiliate trong post / comment
 
-            aff_health = check_texts_for_affiliate_health(comment_texts)
+            aff_health = check_texts_for_affiliate_health(comment_texts) if check_link_health else _empty_affiliate_health("SKIPPED")
 
 
 
@@ -2700,13 +2714,20 @@ def fetch_inbox_messages(brand_key, brand_cfg):
 
 
 
-def fetch_single_channel_data(b_key, b_cfg, selected_platform=None, limit=None):
+def fetch_single_channel_data(b_key, b_cfg, selected_platform=None, limit=None, include_inbox=True, include_sync=True, check_link_health=True):
 
     """Quét dữ liệu đầy đủ cho 1 kênh (brand) qua các nền tảng và hộp thư."""
 
     b_name = b_cfg.get("name", b_key)
 
-    sel_p = selected_platform.strip().lower() if selected_platform and isinstance(selected_platform, str) else None
+    sel_plats = None
+    if selected_platform:
+        if isinstance(selected_platform, (list, tuple, set)):
+            sel_plats = {str(p).strip().lower() for p in selected_platform if str(p).strip()}
+        elif isinstance(selected_platform, str):
+            sel_plats = {p.strip().lower() for p in selected_platform.split(",") if p.strip()}
+        if not sel_plats:
+            sel_plats = None
 
     ch_data = {
 
@@ -2716,7 +2737,7 @@ def fetch_single_channel_data(b_key, b_cfg, selected_platform=None, limit=None):
 
         "platforms": {},
 
-        "inbox": fetch_inbox_messages(b_key, b_cfg)
+        "inbox": fetch_inbox_messages(b_key, b_cfg) if include_inbox else {"success": True, "messages": []}
 
     }
 
@@ -2724,15 +2745,15 @@ def fetch_single_channel_data(b_key, b_cfg, selected_platform=None, limit=None):
 
     # 1. YouTube
 
-    if not sel_p or sel_p == "youtube":
+    if not sel_plats or "youtube" in sel_plats:
 
-        ch_data["platforms"]["youtube"] = fetch_youtube_videos(b_key, b_cfg, max_results=limit)
+        ch_data["platforms"]["youtube"] = fetch_youtube_videos(b_key, b_cfg, max_results=limit, check_link_health=check_link_health)
 
 
 
     # 2. Threads
 
-    if not sel_p or sel_p == "threads":
+    if not sel_plats or "threads" in sel_plats:
 
         ch_data["platforms"]["threads"] = fetch_threads_videos(b_key, b_cfg, max_results=limit)
 
@@ -2740,15 +2761,15 @@ def fetch_single_channel_data(b_key, b_cfg, selected_platform=None, limit=None):
 
     # 3. Facebook
 
-    if not sel_p or sel_p == "facebook":
+    if not sel_plats or "facebook" in sel_plats:
 
-        ch_data["platforms"]["facebook"] = fetch_facebook_videos(b_key, b_cfg, max_results=limit)
+        ch_data["platforms"]["facebook"] = fetch_facebook_videos(b_key, b_cfg, max_results=limit, check_link_health=check_link_health)
 
 
 
     # 4. Instagram
 
-    if not sel_p or sel_p == "instagram":
+    if not sel_plats or "instagram" in sel_plats:
 
         ch_data["platforms"]["instagram"] = fetch_instagram_videos(b_key, b_cfg, max_results=limit)
 
@@ -2756,55 +2777,56 @@ def fetch_single_channel_data(b_key, b_cfg, selected_platform=None, limit=None):
 
     # 5. Đối soát video trùng / thiếu trên các nền tảng dựa trên thời lượng (Duration Match +-1s)
 
-    try:
+    if include_sync:
+        try:
 
-        # Nếu chỉ quét riêng lẻ 1 nền tảng (ví dụ chỉ Facebook), kết hợp với dữ liệu các nền tảng còn lại từ cache (nếu có)
+            # Nếu chỉ quét riêng lẻ 1 nền tảng (ví dụ chỉ Facebook), kết hợp với dữ liệu các nền tảng còn lại từ cache (nếu có)
 
-        # để đảm bảo thuật toán đối soát luôn có YouTube để so khớp và lấy Thumbnail!
+            # để đảm bảo thuật toán đối soát luôn có YouTube để so khớp và lấy Thumbnail!
 
-        platforms_for_sync = dict(ch_data["platforms"])
+            platforms_for_sync = dict(ch_data["platforms"])
 
-        if sel_p:
+            if sel_plats and len(sel_plats) < 4:
 
-            cached_all = load_cached_analytics()
+                cached_all = load_cached_analytics()
 
-            if cached_all and isinstance(cached_all, dict) and "data" in cached_all:
+                if cached_all and isinstance(cached_all, dict) and "data" in cached_all:
 
-                cached_brand = cached_all["data"].get(b_key, {})
+                    cached_brand = cached_all["data"].get(b_key, {})
 
-                cached_plats = cached_brand.get("platforms", {})
+                    cached_plats = cached_brand.get("platforms", {})
 
-                for other_p, other_data in cached_plats.items():
+                    for other_p, other_data in cached_plats.items():
 
-                    if other_p not in platforms_for_sync and other_p != sel_p:
+                        if other_p not in platforms_for_sync and other_p not in sel_plats:
 
-                        platforms_for_sync[other_p] = other_data
+                            platforms_for_sync[other_p] = other_data
 
 
 
-        ch_data["cross_platform_sync"] = analyze_cross_platform_videos(platforms_for_sync)
+            ch_data["cross_platform_sync"] = analyze_cross_platform_videos(platforms_for_sync)
 
-    except Exception as e_sync:
+        except Exception as e_sync:
 
-        print(f"⚠️ Lỗi analyze_cross_platform_videos ({b_key}): {e_sync}")
+            print(f"⚠️ Lỗi analyze_cross_platform_videos ({b_key}): {e_sync}")
 
-        ch_data["cross_platform_sync"] = {
+            ch_data["cross_platform_sync"] = {
 
-            "total_unique_videos": 0,
+                "total_unique_videos": 0,
 
-            "synced_across_platforms_count": 0,
+                "synced_across_platforms_count": 0,
 
-            "missing_posts_count": 0,
+                "missing_posts_count": 0,
 
-            "clusters": []
+                "clusters": []
 
-        }
+            }
 
     return b_key, ch_data
 
 
 
-def fetch_all_channels_data(brands_dict, selected_brand=None, selected_platform=None, limit=None):
+def fetch_all_channels_data(brands_dict, selected_brand=None, selected_platform=None, limit=None, include_inbox=True, include_sync=True, check_link_health=True):
 
     results = {}
 
@@ -2840,7 +2862,7 @@ def fetch_all_channels_data(brands_dict, selected_brand=None, selected_platform=
 
             futures = [
 
-                executor.submit(fetch_single_channel_data, b_k, b_c, selected_platform, limit)
+                executor.submit(fetch_single_channel_data, b_k, b_c, selected_platform, limit, include_inbox, include_sync, check_link_health)
 
                 for b_k, b_c in target_brands.items()
 
@@ -2864,7 +2886,7 @@ def fetch_all_channels_data(brands_dict, selected_brand=None, selected_platform=
 
             try:
 
-                b_k, ch_d = fetch_single_channel_data(b_k, b_c, selected_platform, limit)
+                b_k, ch_d = fetch_single_channel_data(b_k, b_c, selected_platform, limit, include_inbox, include_sync, check_link_health)
 
                 results[b_k] = ch_d
 
@@ -2888,24 +2910,32 @@ ANALYTICS_CACHE_FILE = os.path.join(POST_DIR, "config", "analytics_cache.json")
 
 
 
+_ANALYTICS_MEM_CACHE = {"mtime": None, "size": None, "payload": None}
+_ANALYTICS_MEM_LOCK = threading.Lock()
+
+
 def load_cached_analytics():
-
-    """Đọc dữ liệu thống kê từ file cache cục bộ (phản hồi tức thì <0.05s)."""
-
+    """Đọc dữ liệu thống kê từ RAM cache theo mtime/size, chỉ đọc đĩa khi file thay đổi."""
     if not os.path.exists(ANALYTICS_CACHE_FILE):
-
         return None
-
     try:
-
+        st = os.stat(ANALYTICS_CACHE_FILE)
+        with _ANALYTICS_MEM_LOCK:
+            if (
+                _ANALYTICS_MEM_CACHE["payload"] is not None
+                and _ANALYTICS_MEM_CACHE["mtime"] == st.st_mtime
+                and _ANALYTICS_MEM_CACHE["size"] == st.st_size
+            ):
+                return _ANALYTICS_MEM_CACHE["payload"]
         with open(ANALYTICS_CACHE_FILE, "r", encoding="utf-8") as f:
-
-            return json.load(f)
-
+            payload = json.load(f)
+        with _ANALYTICS_MEM_LOCK:
+            _ANALYTICS_MEM_CACHE["mtime"] = st.st_mtime
+            _ANALYTICS_MEM_CACHE["size"] = st.st_size
+            _ANALYTICS_MEM_CACHE["payload"] = payload
+        return payload
     except Exception as e:
-
         print(f"⚠️ Lỗi đọc analytics cache: {e}")
-
         return None
 
 
@@ -2969,9 +2999,15 @@ def save_cached_analytics(data, duration_sec=0):
         }
 
         with open(ANALYTICS_CACHE_FILE, "w", encoding="utf-8") as f:
-
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+        try:
+            st = os.stat(ANALYTICS_CACHE_FILE)
+            with _ANALYTICS_MEM_LOCK:
+                _ANALYTICS_MEM_CACHE["mtime"] = st.st_mtime
+                _ANALYTICS_MEM_CACHE["size"] = st.st_size
+                _ANALYTICS_MEM_CACHE["payload"] = payload
+        except Exception:
+            pass
         return payload
 
     except Exception as e:
@@ -3103,7 +3139,43 @@ def clean_yt_comment_ctas(text: str) -> str:
 
 
 
-def update_youtube_video(brand_cfg, video_id, title=None, description=None, thumbnail_path=None):
+def _preserve_affiliate_links_in_desc(new_desc: str, old_desc: str, brand_cfg: dict) -> str:
+    """Bảo lưu khối link Shopee Affiliate từ mô tả cũ nếu mô tả mới bị AI làm rơi mất link."""
+    text = new_desc or ""
+    b_name_check = (brand_cfg.get("name") or "").lower()
+    b_key_check = (brand_cfg.get("key") or "").lower()
+    is_noi_that = ("nói thật" in b_name_check) or ("noi_that" in b_key_check)
+    if is_noi_that or not old_desc:
+        return text
+    has_new_aff = any(k in text.lower() for k in ["s.shopee.vn", "shope.ee", "shopee.vn", "shorten.asia"])
+    if has_new_aff:
+        return text
+
+    aff_block = ""
+    aff_match = re.search(r"🛒\s*MUA SẢN PHẨM[\s\S]*?(?=(?:\n\s*#[^\n]+)+\s*$|$)", old_desc, flags=re.IGNORECASE)
+    if aff_match:
+        aff_block = aff_match.group(0).strip()
+    else:
+        old_links = re.findall(r"https?://(?:s\.shopee\.vn|shope\.ee|shopee\.vn|shorten\.asia)[^\s<>\"\'\)]+", old_desc)
+        if old_links:
+            link_items = [f"👉 Link mua chính hãng: {lk}" for lk in list(dict.fromkeys(old_links))]
+            aff_block = "🛒 MUA SẢN PHẨM CHÍNH HÃNG TẠI ĐÂY:\n\n" + "\n\n".join(link_items)
+
+    if not aff_block:
+        return text
+
+    h_match = re.search(r"(\n\s*#[^\n]+)+\s*$", text)
+    if h_match:
+        b_part = text[:h_match.start()].strip()
+        t_part = h_match.group(0).strip()
+        rebuilt = f"{b_part}\n\n{aff_block}\n\n{t_part}".strip() if b_part else f"{aff_block}\n\n{t_part}".strip()
+    else:
+        rebuilt = f"{text.strip()}\n\n{aff_block}".strip()
+    print("🛡️ [_preserve_affiliate_links_in_desc] Đã tự động bảo lưu link Shopee Affiliate từ mô tả cũ!")
+    return rebuilt
+
+
+def update_youtube_video(brand_cfg, video_id, title=None, description=None, thumbnail_path=None, tags=None):
 
     yt_conf = brand_cfg.get("youtube", {})
 
@@ -3141,9 +3213,9 @@ def update_youtube_video(brand_cfg, video_id, title=None, description=None, thum
 
 
 
-        # 1. Update snippet (title, description)
+        # 1. Update snippet (title, description, tags)
 
-        if title is not None or description is not None:
+        if title is not None or description is not None or (tags is not None and len(tags) > 0):
 
             v_get = youtube.videos().list(id=video_id, part="snippet").execute()
 
@@ -3157,42 +3229,28 @@ def update_youtube_video(brand_cfg, video_id, title=None, description=None, thum
 
             if title is not None and title.strip():
 
-                snippet["title"] = clean_yt_comment_ctas(title.strip())
+                snippet["title"] = clean_yt_comment_ctas(title.strip())[:100]
 
             if description is not None:
-                new_desc = description
-                b_name_check = (brand_cfg.get("name") or "").lower()
-                b_key_check = (brand_cfg.get("key") or "").lower()
-                is_noi_that = ("nói thật" in b_name_check) or ("noi_that" in b_key_check)
-                if not is_noi_that:
-                    has_new_aff = any(k in new_desc.lower() for k in ["s.shopee.vn", "shope.ee", "shopee.vn", "shorten.asia"])
-                    if not has_new_aff:
-                        old_desc = snippet.get("description", "")
-                        aff_match = re.search(r"🛒\s*MUA SẢN PHẨM[\s\S]*?(?=(?:\n\s*#[^\n]+)+\s*$|$)", old_desc, flags=re.IGNORECASE)
-                        if aff_match:
-                            aff_block = aff_match.group(0).strip()
-                            h_match = re.search(r"(\n\s*#[^\n]+)+\s*$", new_desc)
-                            if h_match:
-                                b_part = new_desc[:h_match.start()].strip()
-                                t_part = h_match.group(0).strip()
-                                new_desc = f"{b_part}\n\n{aff_block}\n\n{t_part}".strip()
-                            else:
-                                new_desc = f"{new_desc}\n\n{aff_block}".strip()
-                            print("🛡️ [update_youtube_video] Đã tự động bảo lưu khối link Shopee Affiliate từ mô tả cũ!")
-                        else:
-                            old_links = re.findall(r"https?://(?:s\.shopee\.vn|shope\.ee|shopee\.vn)[^\s<>\"\'\)]+", old_desc)
-                            if old_links:
-                                link_items = [f"👉 Link mua chính hãng: {lk}" for lk in list(dict.fromkeys(old_links))]
-                                aff_block = "🛒 MUA SẢN PHẨM CHÍNH HÃNG TẠI ĐÂY:\n\n" + "\n\n".join(link_items)
-                                h_match = re.search(r"(\n\s*#[^\n]+)+\s*$", new_desc)
-                                if h_match:
-                                    b_part = new_desc[:h_match.start()].strip()
-                                    t_part = h_match.group(0).strip()
-                                    new_desc = f"{b_part}\n\n{aff_block}\n\n{t_part}".strip()
-                                else:
-                                    new_desc = f"{new_desc}\n\n{aff_block}".strip()
-                                print(f"🛡️ [update_youtube_video] Đã tự động tái tạo {len(old_links)} link Shopee Affiliate từ mô tả cũ!")
+                old_desc = snippet.get("description", "")
+                new_desc = _preserve_affiliate_links_in_desc(description, old_desc, brand_cfg)
                 snippet["description"] = clean_yt_comment_ctas(new_desc)
+
+            if tags is not None and len(tags) > 0:
+                clean_tags = []
+                total_len = 0
+                seen_t = set()
+                for raw_t in tags:
+                    t_str = str(raw_t or "").lstrip("#").strip()
+                    if not t_str or t_str.lower() in seen_t:
+                        continue
+                    seen_t.add(t_str.lower())
+                    if total_len + len(t_str) + 1 > 460:
+                        break
+                    clean_tags.append(t_str)
+                    total_len += len(t_str) + 1
+                if clean_tags:
+                    snippet["tags"] = clean_tags
 
             youtube.videos().update(
 
@@ -3251,8 +3309,19 @@ def update_facebook_video(brand_cfg, video_id, title=None, description=None, thu
             data["title"] = title.strip()
 
         if description is not None:
-
-            data["description"] = description
+            safe_desc = description
+            try:
+                r_old = requests.get(
+                    f"https://graph.facebook.com/v19.0/{video_id}",
+                    params={"fields": "description", "access_token": tok},
+                    timeout=10
+                )
+                if r_old.status_code == 200:
+                    old_fb_desc = (r_old.json() or {}).get("description", "")
+                    safe_desc = _preserve_affiliate_links_in_desc(description, old_fb_desc, brand_cfg)
+            except Exception:
+                pass
+            data["description"] = safe_desc
 
 
 
@@ -3273,8 +3342,20 @@ def update_facebook_video(brand_cfg, video_id, title=None, description=None, thu
             res_json = r.json()
 
             if not res_json.get("success", False) and "error" in res_json:
-
-                return {"success": False, "message": res_json.get("error", {}).get("message", "Lỗi update FB video")}
+                # Fallback: Facebook Reels đôi khi từ chối trường 'title', thử gửi lại chỉ với 'description'
+                if "title" in data and "description" in data:
+                    r_fb = requests.post(
+                        f"https://graph.facebook.com/v19.0/{video_id}",
+                        data={"description": data["description"], "access_token": tok},
+                        timeout=15
+                    )
+                    res_fb = r_fb.json()
+                    if res_fb.get("success", False) or "error" not in res_fb:
+                        res_json = res_fb
+                    else:
+                        return {"success": False, "message": res_fb.get("error", {}).get("message", "Lỗi update FB video")}
+                else:
+                    return {"success": False, "message": res_json.get("error", {}).get("message", "Lỗi update FB video")}
 
 
 

@@ -29,8 +29,17 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-# Thiết lập đường dẫn thư mục
-BASE_DIR = r"C:\Affiliate"
+# Thiết lập đường dẫn thư mục linh hoạt đa nền tảng (macOS / Windows)
+_curr_dir = os.path.dirname(os.path.abspath(__file__))
+if os.path.basename(_curr_dir).lower() == "post1":
+    BASE_DIR = os.path.dirname(_curr_dir)
+elif os.path.exists(os.path.join(_curr_dir, "post1")):
+    BASE_DIR = _curr_dir
+elif os.path.exists(r"C:\Affiliate"):
+    BASE_DIR = r"C:\Affiliate"
+else:
+    BASE_DIR = _curr_dir
+AFFILIATE_ROOT = BASE_DIR
 POST_DIR = os.path.join(BASE_DIR, "post1", "POST")
 sys.path.insert(0, os.path.join(BASE_DIR, "post1"))
 sys.path.insert(0, POST_DIR)
@@ -39,11 +48,46 @@ CONFIG_DIR = os.path.join(POST_DIR, "config")
 BRANDS_FILE = os.path.join(CONFIG_DIR, "brands.json")
 OPTIMIZED_VIDEOS_FILE = os.path.join(CONFIG_DIR, "optimized_flop_videos.json")
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "flop_settings.json")
+AUTO_FLOP_STATE_FILE = os.path.join(CONFIG_DIR, "auto_flop_state.json")
+AUTO_FLOP_LOCK_FILE = os.path.join(CONFIG_DIR, "auto_flop_running.lock")
 LOG_DIR = os.path.join(BASE_DIR, "post1", "logs")
 LOG_FILE = os.path.join(LOG_DIR, "auto_flop_rescue.log")
 
 os.makedirs(CONFIG_DIR, exist_ok=True)
 os.makedirs(LOG_DIR, exist_ok=True)
+
+
+def _push_macos_rescue_notification(title: str, body: str, sound: str = "Glass"):
+    """Đẩy thông báo native (macOS Notification Center / Windows Balloon) khi tiến trình hoàn tất."""
+    import subprocess
+    try:
+        if sys.platform == "darwin":
+            as_code = 'on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run'
+            subprocess.Popen(
+                ["osascript", "-e", as_code, body[:240], title[:120], sound],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        elif sys.platform == "win32":
+            t_safe = title[:120].replace("'", "''")
+            b_safe = body[:240].replace("'", "''")
+            ps_cmd = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$n = New-Object System.Windows.Forms.NotifyIcon; "
+                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                "$n.Visible = $true; "
+                f"$n.ShowBalloonTip(5000, '{t_safe}', '{b_safe}', [System.Windows.Forms.ToolTipIcon]::Info); "
+                "Start-Sleep -Seconds 6; $n.Dispose()"
+            )
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+    except Exception:
+        pass
 
 
 def log_message(msg):
@@ -64,8 +108,15 @@ def load_settings():
         "enabled": True,
         "view_threshold": 200,      # View < 200 sau 24h = FLOP
         "min_age_hours": 24,        # Đã đăng ít nhất 24 giờ
+        "max_age_hours": 96,        # Tối đa trong cửa sổ 4 ngày
         "cooldown_hours": 24,       # Cách lần tối ưu trước ít nhất 24 giờ
         "max_optimizations": 3,     # Tối đa 3 lần
+        "batch_size_per_run": 20,
+        "cache_max_age_hours": 3,   # Tự làm mới cache nếu cũ hơn 3 giờ để không sửa nhầm video đã lên view
+        "scan_limit_per_channel": 25,
+        "min_views_rehook_hint": 20,
+        "auto_schedule_enabled": True,
+        "schedule_hours": ["09:00", "21:00"],
         "platforms": ["youtube", "facebook"],
         "ai_models": ["gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"]
     }
@@ -206,21 +257,15 @@ def recover_affiliate_links(video_id, title=None, brand_key=None):
         except Exception:
             pass
 
-    # Tra cứu theo brand folders nếu chưa có
+    # Tra cứu động theo brands.json (hỗ trợ đầy đủ tất cả 21 kênh)
     if not found_links and brand_key:
         try:
-            brand_folders = {
-                "cham_da_tiet_kiem": "Chăm Da Tiết Kiệm",
-                "dung_roi_moi_noi": "Dùng Rồi Mới Nói",
-                "goc_tap_luyen": "Góc Tập Luyện",
-                "quan_ao_gia_hoi": "Quần Áo Giá Hời",
-                "review_that_viec_that": "Review Thật Việc Thật",
-                "setup_phong_xinh": "Setup Phòng Xinh",
-                "tram_cong_nghe": "Trạm Công Nghệ",
-                "tu_do_mua_moi": "Tủ Đồ Mùa Mới",
-                "yeu_da_hon_bo": "Yêu Da Hơn Bồ"
-            }
-            bf = brand_folders.get(brand_key)
+            bf = None
+            if os.path.exists(BRANDS_FILE):
+                with open(BRANDS_FILE, "r", encoding="utf-8") as bf_file:
+                    b_all = json.load(bf_file)
+                b_entry = b_all.get(brand_key, {}) if isinstance(b_all, dict) else {}
+                bf = b_entry.get("folder") or b_entry.get("name")
             if bf:
                 b_dir = os.path.join(AFFILIATE_ROOT, bf)
                 if os.path.exists(b_dir):
@@ -362,6 +407,7 @@ def generate_flop_metadata_with_ai(api_key, video_info, optimize_round=1, models
 YÊU CẦU BẮT BUỘC:
 1. TIÊU ĐỀ (Title):
    - Chiều dài: 55 - 80 ký tự (chuẩn mobile, không bị che khuất).
+   - BẮT BUỘC giữ lại TÊN SẢN PHẨM hoặc TỪ KHÓA NGÁCH CỐT LÕI từ tiêu đề gốc để giữ traffic tìm kiếm (SEO), KHÔNG viết câu giật tít chung chung làm mất tên sản phẩm.
    - Thêm 1 hashtag ngắn gọn về sản phẩm + #Shorts (nếu YouTube) hoặc #Reels (nếu Facebook).
 
 2. MÔ TẢ (Description):
@@ -449,28 +495,156 @@ Trả về DUY NHẤT một chuỗi JSON hợp lệ:
     return parsed
 
 
-def run_auto_flop_rescue():
+def _merge_fresh_analytics_into_cache(cached_data, fresh_data):
+    """Cập nhật số liệu mới (views, likes, comments, title, description) vào cache mà không làm mất lịch sử video cũ hơn."""
+    base_data = {}
+    if isinstance(cached_data, dict) and isinstance(cached_data.get("data"), dict):
+        base_data = cached_data["data"]
+    if not isinstance(fresh_data, dict):
+        return base_data
+    for b_k, f_brand in fresh_data.items():
+        if not isinstance(f_brand, dict):
+            continue
+        if b_k not in base_data or not isinstance(base_data.get(b_k), dict):
+            base_data[b_k] = f_brand
+            continue
+        b_target = base_data[b_k]
+        b_target["name"] = f_brand.get("name", b_target.get("name"))
+        f_plats = f_brand.get("platforms", {})
+        t_plats = b_target.setdefault("platforms", {})
+        for p_k, f_p in f_plats.items():
+            if not isinstance(f_p, dict):
+                continue
+            f_vids = f_p.get("videos", [])
+            old_p = t_plats.get(p_k)
+            if not isinstance(old_p, dict) or not old_p.get("videos"):
+                t_plats[p_k] = f_p
+                continue
+            old_by_id = {
+                str(ov.get("id", "")).strip(): ov
+                for ov in old_p.get("videos", [])
+                if isinstance(ov, dict) and ov.get("id")
+            }
+            fresh_by_id = {}
+            merged_vids = []
+            for v in f_vids:
+                if not isinstance(v, dict):
+                    continue
+                vid_s = str(v.get("id", "")).strip()
+                if vid_s:
+                    fresh_by_id[vid_s] = v
+                    old_v = old_by_id.get(vid_s)
+                    if old_v and isinstance(v.get("affiliate_links_health"), dict) and v["affiliate_links_health"].get("status") == "SKIPPED":
+                        if old_v.get("affiliate_links_health"):
+                            v = dict(v)
+                            v["affiliate_links_health"] = old_v["affiliate_links_health"]
+                merged_vids.append(v)
+            for old_v in old_p.get("videos", []):
+                ov_id = str(old_v.get("id", "")).strip() if isinstance(old_v, dict) else ""
+                if ov_id and ov_id not in fresh_by_id:
+                    merged_vids.append(old_v)
+            new_p = dict(f_p)
+            new_p["videos"] = merged_vids
+            t_plats[p_k] = new_p
+    return base_data
+
+
+def _record_auto_flop_run_state(eligible_total, success_count, fail_count, dry_run=False):
+    if dry_run:
+        return
+    try:
+        state = {}
+        if os.path.exists(AUTO_FLOP_STATE_FILE):
+            with open(AUTO_FLOP_STATE_FILE, "r", encoding="utf-8") as f:
+                state = json.load(f) or {}
+        now_dt = datetime.now()
+        state["last_run_at"] = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        state["last_run_timestamp"] = now_dt.timestamp()
+        state["last_run_date"] = now_dt.strftime("%Y-%m-%d")
+        state["last_eligible"] = eligible_total
+        state["last_success"] = success_count
+        state["last_fail"] = fail_count
+        with open(AUTO_FLOP_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def run_auto_flop_rescue(dry_run: bool = False, force: bool = False):
     """
     Hàm chính thực thi toàn bộ quy trình:
-    1. Đọc cấu hình & danh sách kênh
-    2. Quét video của YouTube & Facebook
-    3. Lọc video thỏa mãn: đã đăng >= 24h, flop (< 200 views), tối ưu < 3 lần, cách lần trước >= 24h
-    4. Gọi Gemini AI viết lại tiêu đề, mô tả, hashtag
-    5. Cập nhật trực tiếp lên kênh qua API
-    6. Lưu log & cập nhật bộ nhớ đệm
+    1. Đọc cấu hình & danh sách kênh (bỏ qua kênh disabled)
+    2. Làm mới số liệu YouTube & Facebook nếu analytics_cache cũ hơn cache_max_age_hours
+    3. Lọc video thỏa mãn: đã đăng >= 24h & <= 96h, flop (< 200 views), tối ưu < 3 lần, cách lần trước >= 24h
+    4. Gọi Gemini AI viết lại tiêu đề (giữ SEO sản phẩm), mô tả, tags
+    5. Cập nhật trực tiếp lên kênh qua API (YouTube kèm tags, Facebook tự bảo lưu link Shopee)
+    6. Lưu log, cập nhật bộ nhớ đệm & đẩy thông báo (macOS / Windows)
     """
     start_time = datetime.now()
     log_message("=" * 65)
-    log_message("🚀 BẮT ĐẦU TIẾN TRÌNH TỰ ĐỘNG CỨU FLOP (YOUTUBE & FACEBOOK)")
+    mode_tag = " [DRY-RUN]" if dry_run else (" [FORCE]" if force else "")
+    log_message(f"🚀 BẮT ĐẦU TIẾN TRÌNH TỰ ĐỘNG CỨU FLOP (YOUTUBE & FACEBOOK){mode_tag}")
     log_message(f"⏰ Thời gian bắt đầu: {start_time.strftime('%Y-%m-%d %H:%M:%S')}")
 
     settings = load_settings()
-    if not settings.get("enabled", True):
+    if not settings.get("enabled", True) and not dry_run and not force:
         log_message("⏸️ Cứu Flop tự động đang bị TẮT trong file cài đặt (enabled = false). Dừng tiến trình.")
         return
 
+    # Chống chạy trùng trong cùng khung giờ (vd Windows Task Scheduler + Dashboard cùng kích hoạt 09:00 / 21:00)
+    if not dry_run and not force and os.path.exists(AUTO_FLOP_STATE_FILE):
+        try:
+            with open(AUTO_FLOP_STATE_FILE, "r", encoding="utf-8") as sf:
+                st = json.load(sf) or {}
+            last_ts = float(st.get("last_run_timestamp") or 0)
+            if last_ts > 0 and (time.time() - last_ts) < 1500:
+                mins = int((time.time() - last_ts) // 60)
+                log_message(f"⏭️ Đã có lượt Cứu Flop định kỳ vừa chạy cách đây {mins} phút. Bỏ qua để tránh chạy trùng!")
+                return
+        except Exception:
+            pass
+
+    lock_fd = None
+    if not dry_run:
+        if os.path.exists(AUTO_FLOP_LOCK_FILE):
+            try:
+                lock_age = time.time() - os.path.getmtime(AUTO_FLOP_LOCK_FILE)
+                if lock_age < 2400:
+                    log_message("⏳ Một tiến trình Cứu Flop khác đang chạy trên máy này. Bỏ qua để tránh xung đột!")
+                    return
+                os.remove(AUTO_FLOP_LOCK_FILE)
+            except Exception:
+                pass
+        try:
+            lock_fd = os.open(AUTO_FLOP_LOCK_FILE, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(lock_fd, str(os.getpid()).encode("utf-8"))
+            os.close(lock_fd)
+            lock_fd = None
+        except FileExistsError:
+            log_message("⏳ Tiến trình Cứu Flop khác vừa giữ lock trước 1 nhịp. Bỏ qua!")
+            return
+        except Exception:
+            if lock_fd is not None:
+                try:
+                    os.close(lock_fd)
+                except Exception:
+                    pass
+                lock_fd = None
+
+    try:
+        _run_auto_flop_rescue_inner(settings, start_time, dry_run=dry_run, force=force)
+    finally:
+        if not dry_run and os.path.exists(AUTO_FLOP_LOCK_FILE):
+            try:
+                os.remove(AUTO_FLOP_LOCK_FILE)
+            except Exception:
+                pass
+
+
+def _run_auto_flop_rescue_inner(settings, start_time, dry_run: bool = False, force: bool = False):
+
     api_key = get_gemini_api_key()
-    if not api_key:
+    if not api_key and not dry_run:
         log_message("❌ KHÔNG TÌM THẤY GEMINI_API_KEY trong file .env! Dừng tiến trình.")
         return
 
@@ -486,12 +660,15 @@ def run_auto_flop_rescue():
         log_message(f"❌ Lỗi đọc brands.json: {e}")
         return
 
+    active_brands = {k: v for k, v in brands.items() if isinstance(v, dict) and not v.get("disabled")}
+
     from fetch_analytics import (
         _load_optimized_videos,
         record_video_optimization,
         update_youtube_video,
         update_facebook_video,
         load_cached_analytics,
+        save_cached_analytics,
         fetch_all_channels_data
     )
 
@@ -502,30 +679,57 @@ def run_auto_flop_rescue():
     cooldown_hours = float(settings.get("cooldown_hours", 24))
     max_opts = int(settings.get("max_optimizations", 3))
     batch_size = int(settings.get("batch_size_per_run", 20))
+    cache_max_age_hours = float(settings.get("cache_max_age_hours", 3))
+    scan_limit = int(settings.get("scan_limit_per_channel", 25))
+    min_views_rehook = int(settings.get("min_views_rehook_hint", 20))
+    allowed_platforms = [str(p).lower().strip() for p in (settings.get("platforms") or ["youtube", "facebook"]) if str(p).lower().strip() in ("youtube", "facebook")]
+    if not allowed_platforms:
+        allowed_platforms = ["youtube", "facebook"]
 
     log_message(f"📋 Tiêu chí lọc:")
-    log_message(f"   • Nền tảng: YouTube & Facebook")
-    log_message(f"   • Thời gian đã đăng: >= {min_age_hours} giờ và <= {max_age_hours} giờ (cửa sổ 3 ngày)")
+    log_message(f"   • Nền tảng: {', '.join(p.upper() for p in allowed_platforms)} | Kênh hoạt động: {len(active_brands)}/{len(brands)}")
+    log_message(f"   • Thời gian đã đăng: >= {min_age_hours} giờ và <= {max_age_hours} giờ")
     log_message(f"   • Lượt xem flop: < {view_threshold} views")
     log_message(f"   • Số lần tối ưu tối đa: {max_opts} lần (giãn cách >= {cooldown_hours}h giữa các lần)")
-    log_message(f"   • Giới hạn xử lý mỗi lượt chạy: Tối đa {batch_size} video")
+    log_message(f"   • Giới hạn xử lý mỗi lượt chạy: Tối đa {batch_size} video (Cache max age: {cache_max_age_hours}h)")
 
-    # Lấy dữ liệu analytics: Ưu tiên cache gần nhất nếu có, hoặc fetch mới
-    log_message("🔍 Đang đọc dữ liệu video từ hệ thống...")
+    # Lấy dữ liệu analytics & tự động quét mới nếu cache cũ hơn cache_max_age_hours
+    log_message("🔍 Đang kiểm tra độ mới của dữ liệu thống kê...")
     cached_data = load_cached_analytics()
     raw_data = cached_data.get("data", {}) if isinstance(cached_data, dict) else {}
 
-    # Nếu cache rỗng, tiến hành quét nhanh YouTube và Facebook
-    if not raw_data:
-        log_message("⚡ Cache rỗng, đang quét trực tiếp YouTube và Facebook từ API...")
+    cache_age_hours = None
+    if isinstance(cached_data, dict) and cached_data.get("cached_timestamp"):
         try:
-            raw_data = fetch_all_channels_data(brands, limit=30)
+            cache_age_hours = (time.time() - float(cached_data["cached_timestamp"])) / 3600.0
+        except Exception:
+            cache_age_hours = None
+
+    need_refresh = (not raw_data) or (cache_age_hours is None) or (cache_age_hours > cache_max_age_hours)
+    if need_refresh:
+        age_txt = f"{cache_age_hours:.1f}h" if cache_age_hours is not None else "không rõ"
+        log_message(f"⚡ Cache đã cũ ({age_txt} > {cache_max_age_hours}h), đang quét lại số liệu mới (tối đa {scan_limit} video/kênh)...")
+        try:
+            t_scan = time.time()
+            fresh_data = fetch_all_channels_data(
+                active_brands,
+                selected_platform=allowed_platforms,
+                limit=scan_limit,
+                include_inbox=False,
+                include_sync=False,
+                check_link_health=False
+            )
+            if fresh_data:
+                raw_data = _merge_fresh_analytics_into_cache(cached_data, fresh_data)
+                if not dry_run:
+                    save_cached_analytics(raw_data, duration_sec=(time.time() - t_scan))
+                log_message(f"✅ Đã làm mới số liệu thành công trong {time.time() - t_scan:.1f}s!")
         except Exception as e:
-            log_message(f"⚠️ Lỗi fetch_all_channels_data: {e}")
-            raw_data = {}
+            log_message(f"⚠️ Lỗi quét làm mới số liệu: {e}")
 
     if not raw_data:
         log_message("⚠️ Không có dữ liệu video nào để kiểm tra. Kết thúc.")
+        _record_auto_flop_run_state(0, 0, 0, dry_run=dry_run)
         return
 
     now = datetime.now()
@@ -535,15 +739,20 @@ def run_auto_flop_rescue():
     cooldown_videos = 0
     eligible_videos = []
 
-    # Duyệt qua tất cả các kênh và video
+    # Duyệt qua các kênh đang hoạt động
     for b_key, b_val in raw_data.items():
         if not isinstance(b_val, dict):
             continue
         brand_cfg = brands.get(b_key, {})
+        if brand_cfg.get("disabled"):
+            continue
         brand_name = brand_cfg.get("name", b_val.get("name", b_key))
+        ch_plats = brand_cfg.get("platforms")
         platforms = b_val.get("platforms", {})
 
-        for p_key in ["youtube", "facebook"]:
+        for p_key in allowed_platforms:
+            if isinstance(ch_plats, list) and p_key not in ch_plats:
+                continue
             p_val = platforms.get(p_key)
             if not isinstance(p_val, dict):
                 continue
@@ -604,7 +813,7 @@ def run_auto_flop_rescue():
                 next_round = cur_count + 1
                 eligible_videos.append({
                     "brand_key": b_key,
-                    "brand_cfg": brand_cfg,
+                    "brand_cfg": {**brand_cfg, "key": b_key},
                     "brand_name": brand_name,
                     "platform": p_key,
                     "video_id": v_id,
@@ -636,6 +845,15 @@ def run_auto_flop_rescue():
     if not eligible_videos:
         log_message("✅ Không có video nào cần cứu flop tại thời điểm này. Hệ thống sẽ quét lại ở lần chạy sau.")
         log_message("=" * 65)
+        _record_auto_flop_run_state(0, 0, 0, dry_run=dry_run)
+        return
+
+    if dry_run:
+        for idx, item in enumerate(eligible_videos, 1):
+            rehook = " [💡 Gợi ý đổi hook/thumb nếu lần 2+ vẫn <20 view]" if (item["optimize_round"] >= 2 and item["views"] < min_views_rehook) else ""
+            log_message(f"[DRY-RUN {idx}/{len(eligible_videos)}] {item['platform'].upper()} | {item['brand_name']} | {item['video_id']} | Lần {item['optimize_round']}/{max_opts} | {item['age_hours']:.1f}h | {item['views']} views | {item['title'][:55]}{rehook}")
+        log_message("🏁 KẾT THÚC DRY-RUN (Chưa sửa dữ liệu thật).")
+        log_message("=" * 65 + "\n")
         return
 
     # Tiến hành tối ưu lần lượt từng video
@@ -654,6 +872,8 @@ def run_auto_flop_rescue():
         log_message(f"   • Lần tối ưu: Lần {round_num}/{max_opts}")
         log_message(f"   • Đã đăng: {item['age_hours']:.1f} giờ | Views hiện tại: {item['views']}")
         log_message(f"   • Tiêu đề cũ: {old_title[:65]}...")
+        if round_num >= 2 and item["views"] < min_views_rehook:
+            log_message(f"   💡 Gợi ý: Video đã qua {item['age_hours']:.0f}h mà vẫn < {min_views_rehook} views — ngoài sửa tiêu đề/tags, nên cân nhắc cắt hook đầu hoặc đổi thumbnail!")
 
         # 1. Gọi Gemini AI sinh siêu dữ liệu mới
         try:
@@ -666,6 +886,7 @@ def run_auto_flop_rescue():
             )
             new_title = (ai_meta.get("title") or "").strip()
             new_desc = (ai_meta.get("description") or "").strip()
+            new_tags = ai_meta.get("hashtags") if isinstance(ai_meta.get("hashtags"), list) else None
             strategy = (ai_meta.get("strategy_reason") or "").strip()
 
             log_message(f"   ✨ Tiêu đề AI mới: {new_title}")
@@ -685,12 +906,13 @@ def run_auto_flop_rescue():
         update_res = None
         try:
             if plat == "youtube":
-                log_message(f"   📤 Đang gửi cập nhật lên YouTube qua YouTube Data API v3...")
+                log_message(f"   📤 Đang gửi cập nhật (Tiêu đề + Mô tả + Tags) lên YouTube qua Data API v3...")
                 update_res = update_youtube_video(
                     brand_cfg=item["brand_cfg"],
                     video_id=v_id,
                     title=new_title,
-                    description=new_desc
+                    description=new_desc,
+                    tags=new_tags
                 )
             elif plat == "facebook":
                 log_message(f"   📤 Đang gửi cập nhật lên Facebook qua Facebook Graph API...")
@@ -742,11 +964,22 @@ def run_auto_flop_rescue():
     log_message(f"   • Thất bại  : {fail_count} video")
     log_message(f"   • Thời gian thực thi: {duration:.1f} giây")
     log_message("=" * 65 + "\n")
+    _record_auto_flop_run_state(total_eligible, success_count, fail_count, dry_run=False)
+    if success_count > 0 or fail_count > 0:
+        _push_macos_rescue_notification(
+            f"🎯 Cứu Flop xong: {success_count} OK / {fail_count} lỗi",
+            f"Đã tối ưu {success_count}/{len(eligible_videos)} video YouTube & Facebook trong {duration:.0f}s."
+        )
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Auto Flop Rescue (YouTube & Facebook)")
+    parser.add_argument("--dry-run", action="store_true", help="Chỉ quét và liệt kê video đủ điều kiện, không gọi AI/API sửa thật")
+    parser.add_argument("--force", action="store_true", help="Chạy thủ công 1 lần ngay cả khi công tắc tự động đang tắt")
+    args = parser.parse_args()
     try:
-        run_auto_flop_rescue()
+        run_auto_flop_rescue(dry_run=args.dry_run, force=args.force)
     except Exception as e_main:
         log_message(f"💥 LỖI CHÍNH TOÀN CỤC: {e_main}")
         import traceback

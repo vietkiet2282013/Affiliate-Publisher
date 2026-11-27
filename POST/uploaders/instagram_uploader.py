@@ -9,6 +9,15 @@ import subprocess
 import requests
 from typing import Optional, Dict, Any, Callable
 
+try:
+    from hashtag_utils import sanitize_caption_hashtags
+except ImportError:
+    try:
+        from .hashtag_utils import sanitize_caption_hashtags
+    except ImportError:
+        def sanitize_caption_hashtags(text: str) -> str:
+            return text
+
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -28,7 +37,10 @@ class InstagramReelsUploader:
         self.last_error = ""
 
     def _log(self, msg: str, log_cb: Optional[Callable[[str], None]] = None):
-        print(msg, flush=True)
+        try:
+            print(msg, flush=True)
+        except Exception:
+            pass
         if log_cb and callable(log_cb):
             try:
                 log_cb(msg)
@@ -38,7 +50,7 @@ class InstagramReelsUploader:
     def _get_video_duration(self, video_path: str) -> float:
         try:
             cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", video_path]
-            out = subprocess.check_output(cmd, timeout=30).decode()
+            out = subprocess.check_output(cmd, stdin=subprocess.DEVNULL, timeout=30).decode()
             return float(json.loads(out)["format"]["duration"])
         except Exception:
             return 0.0
@@ -53,7 +65,7 @@ class InstagramReelsUploader:
         self._log("✂️ Video dài hơn 90s, đang cắt nhanh 89s (giữ nguyên chất lượng 4K)...", log_cb)
         cmd = ["ffmpeg", "-y", "-i", video_path, "-t", "89", "-c", "copy",
                "-movflags", "+faststart", "-map_metadata", "-1", out_path]
-        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         return out_path
 
     def _compress_for_cdn(self, video_path: str, log_cb: Optional[Callable[[str], None]] = None) -> tuple:
@@ -79,7 +91,7 @@ class InstagramReelsUploader:
             out_path
         ]
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=600)
+            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=600)
             new_mb = os.path.getsize(out_path) / (1024 * 1024)
             self._log(f"  ✅ Nén CDN xong: {new_mb:.1f}MB (gốc {file_size_mb:.1f}MB)", log_cb)
             return out_path, True
@@ -111,7 +123,7 @@ class InstagramReelsUploader:
                 "-map_metadata", "-1",   # Xóa edit list và metadata thừa
                 out_path
             ]
-            result = subprocess.run(cmd, capture_output=True, timeout=120)
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
             if result.returncode == 0 and os.path.exists(out_path):
                 self._log("  ✅ Đã chuẩn hóa moov atom (faststart) cho Meta.", log_cb)
                 return out_path, True
@@ -127,9 +139,11 @@ class InstagramReelsUploader:
         cmd = [
             "curl",
             "-4",                          # Force IPv4 — tránh IPv6 routing issue
-            "-s",                          # Silent output
-            "--retry", "3",                # Tự retry 3 lần nếu mạng lỗi
-            "--retry-delay", "5",
+            "-sS",                         # Silent output nhưng hiện lỗi chi tiết nếu có
+            "--connect-timeout", "20",     # Không bao giờ treo kết nối quá 20s
+            "--max-time", "180",           # Timeout tối đa 3 phút cho file upload
+            "--retry", "2",                # Tự retry 2 lần nếu mạng lỗi
+            "--retry-delay", "3",
             "--retry-connrefused",
             "-X", "POST",
             "-H", f"Authorization: OAuth {self.access_token}",
@@ -140,7 +154,7 @@ class InstagramReelsUploader:
             upload_uri
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=200)
             if result.returncode == 0:
                 self._log("  ✅ curl upload hoàn tất (return code 0)", log_cb)
                 return True
@@ -150,7 +164,7 @@ class InstagramReelsUploader:
                 self.last_error = f"Lỗi curl upload lên Meta: {err_detail}"
                 return False
         except subprocess.TimeoutExpired:
-            self.last_error = "curl upload timeout (>600s)"
+            self.last_error = "curl upload timeout (>180s)"
             self._log(f"  ❌ {self.last_error}", log_cb)
             return False
         except Exception as e:
@@ -167,6 +181,7 @@ class InstagramReelsUploader:
         log_cb: Optional[Callable[[str], None]] = None
     ) -> Dict[str, Any]:
         self.last_error = ""
+        caption = sanitize_caption_hashtags(caption or "")
 
         if not self.ig_user_id or not self.access_token:
             self.last_error = "Thiếu IG_USER_ID hoặc ACCESS_TOKEN cấu hình Instagram!"
@@ -267,24 +282,56 @@ class InstagramReelsUploader:
                 time.sleep(4)
 
         # ── Hàm nội bộ kiểm tra trạng thái xử lý container ─────────────────────────
+        rate_limit_encountered = [False]
+
         def _wait_for_container(cid: str) -> bool:
             self._log(f"⏳ [Instagram 3/4] Đang đợi Meta xử lý và mã hóa video (Container: {cid})...", log_cb)
             st_code = ""
-            for poll_idx in range(18):  # Tối đa 18 lần x 4s = ~72s rồi chuyển nhanh sang Fallback CDN
-                time.sleep(4)
+            # Chờ 10s đầu tiên để Instagram kịp tiếp nhận và bắt đầu mã hóa
+            time.sleep(10)
+            max_polls = 20  # 20 lần x 10s = 200s (~3.3 phút), đủ cho video nặng nhất
+            rate_limit_retries = 0
+            max_rate_limit_retries = 3
+
+            for poll_idx in range(max_polls):
+                if poll_idx > 0:
+                    time.sleep(10)
+
                 try:
-                    status_res = requests.get(
+                    res_raw = requests.get(
                         f"{self.base_url}/{cid}",
                         params={"fields": "status_code,status", "access_token": self.access_token},
-                        timeout=20
-                    ).json()
+                        timeout=25
+                    )
+                    status_res = res_raw.json()
                 except Exception as pe:
-                    self._log(f"  ⚠️ Mạng chập chờn ({poll_idx+1}/30): {pe}", log_cb)
+                    self._log(f"  ⚠️ Mạng chập chờn ({poll_idx+1}/{max_polls}): {pe}", log_cb)
                     continue
 
+                if "error" in status_res:
+                    err_info = status_res["error"]
+                    err_code = err_info.get("code")
+                    err_msg = err_info.get("message", "")
+                    if err_code == 4 or "request limit" in err_msg.lower():
+                        rate_limit_encountered[0] = True
+                        rate_limit_retries += 1
+                        if rate_limit_retries <= max_rate_limit_retries:
+                            wait_s = 25 * rate_limit_retries  # 25s, 50s, 75s
+                            self._log(f"  ⏳ Meta chạm giới hạn tần suất gọi API (App request limit #4), tạm dừng {wait_s}s để hồi phục ({rate_limit_retries}/{max_rate_limit_retries})...", log_cb)
+                            time.sleep(wait_s)
+                            continue
+                        else:
+                            self.last_error = "Meta API tạm thời chạm giới hạn yêu cầu (App request limit #4). Vui lòng đợi 5-10 phút để Meta hồi phục hạn mức rồi bấm 'Đăng lại lỗi'."
+                            self._log(f"⚠️ {self.last_error}", log_cb)
+                            return False
+                    else:
+                        self.last_error = f"Meta báo lỗi container {cid}: {err_msg}"
+                        self._log(f"❌ {self.last_error}", log_cb)
+                        return False
+
                 st_code = status_res.get("status_code", "")
-                if (poll_idx + 1) % 5 == 0 or st_code in ["FINISHED", "ERROR"]:
-                    self._log(f"  ⏳ Trạng thái ({poll_idx+1}/30): {st_code}", log_cb)
+                if (poll_idx + 1) % 3 == 0 or st_code in ["FINISHED", "ERROR"]:
+                    self._log(f"  ⏳ Trạng thái ({poll_idx+1}/{max_polls}): {st_code}", log_cb)
 
                 if st_code == "FINISHED":
                     self._log("✅ Video đã được Instagram xử lý hoàn tất 100%!", log_cb)
@@ -294,7 +341,7 @@ class InstagramReelsUploader:
                     self.last_error = f"Meta báo lỗi xử lý container {cid}: {err_msg}"
                     self._log(f"❌ {self.last_error}", log_cb)
                     return False
-            self.last_error = f"Quá thời gian chờ Meta xử lý video (>2 phút, trạng thái: {st_code})"
+            self.last_error = f"Quá thời gian chờ Meta xử lý video (>3.5 phút, trạng thái: {st_code})"
             self._log(f"⚠️ {self.last_error}", log_cb)
             return False
 
@@ -302,11 +349,14 @@ class InstagramReelsUploader:
         if container_id:
             ready = _wait_for_container(container_id)
             if not ready:
-                self._log("⚠️ Container resumable không hoàn thành (lỗi xử lý hoặc timeout). Tự động kích hoạt Fallback CDN...", log_cb)
-                container_id = None
+                if rate_limit_encountered[0]:
+                    self._log("⚠️ Dừng tiến trình Instagram do Meta chạm giới hạn tần suất (#4 App limit) - không dùng CDN fallback để tránh gửi thêm request.", log_cb)
+                else:
+                    self._log("⚠️ Container resumable không hoàn thành (lỗi xử lý hoặc timeout). Tự động kích hoạt Fallback CDN...", log_cb)
+                    container_id = None
 
-        # ── Chiến lược 2: Fallback qua CDN đa nguồn nếu resumable thất bại ─────────────
-        if not container_id:
+        # ── Chiến lược 2: Fallback qua CDN đa nguồn nếu resumable thất bại (bỏ qua nếu do rate limit) ─────────────
+        if not container_id and not rate_limit_encountered[0]:
             self._log("⏳ [Instagram Fallback] Đang chuẩn bị tải video lên CDN trung gian chất lượng cao...", log_cb)
             cdn_src_path, cdn_is_temp = self._compress_for_cdn(actual_video_path, log_cb)
             video_url = self._get_direct_video_url(cdn_src_path, log_cb)
@@ -425,7 +475,7 @@ class InstagramReelsUploader:
 
     def share_to_story(self, media_id: str, video_path: str = "") -> Optional[Dict[str, Any]]:
         """Tạo Instagram Story từ Reel đã đăng."""
-        print(f"\n📖 [Instagram Story] Đang tạo Story từ Reel (media_id: {media_id})...", flush=True)
+        self._log(f"\n📖 [Instagram Story] Đang tạo Story từ Reel (media_id: {media_id})...")
         video_url = ""
         try:
             info = requests.get(
@@ -435,16 +485,16 @@ class InstagramReelsUploader:
             ).json()
             video_url = info.get("media_url", "")
             if video_url:
-                print(f"  ✅ Lấy được media_url từ Reel: {video_url[:60]}...", flush=True)
+                self._log(f"  ✅ Lấy được media_url từ Reel: {video_url[:60]}...")
         except Exception as e:
-            print(f"  ⚠️ Không lấy được media_url: {e}", flush=True)
+            self._log(f"  ⚠️ Không lấy được media_url: {e}")
 
         if not video_url and video_path and os.path.exists(video_path):
-            print("  🌐 Fallback: upload file gốc lên CDN để tạo Story...", flush=True)
+            self._log("  🌐 Fallback: upload file gốc lên CDN để tạo Story...")
             video_url = self._get_direct_video_url(video_path) or ""
 
         if not video_url:
-            print("  ❌ [Instagram Story] Không có video URL để tạo Story.", flush=True)
+            self._log("  ❌ [Instagram Story] Không có video URL để tạo Story.")
             return None
 
         try:
@@ -459,11 +509,11 @@ class InstagramReelsUploader:
             ).json()
 
             if "id" not in init_res:
-                print(f"  ❌ [Instagram Story] Tạo container thất bại: {init_res}", flush=True)
+                self._log(f"  ❌ [Instagram Story] Tạo container thất bại: {init_res}")
                 return None
 
             container_id = init_res["id"]
-            print(f"  ⏳ Container Story ID: {container_id}. Đợi xử lý...", flush=True)
+            self._log(f"  ⏳ Container Story ID: {container_id}. Đợi xử lý...")
 
             for i in range(30):
                 time.sleep(4)
@@ -477,7 +527,7 @@ class InstagramReelsUploader:
                     if code == "FINISHED":
                         break
                     if code == "ERROR":
-                        print(f"  ❌ [Instagram Story] Lỗi xử lý container: {st}", flush=True)
+                        self._log(f"  ❌ [Instagram Story] Lỗi xử lý container: {st}")
                         return None
                 except Exception:
                     continue
@@ -490,13 +540,13 @@ class InstagramReelsUploader:
 
             if "id" in pub_res:
                 story_id = pub_res["id"]
-                print(f"✅ [Instagram Story] Đã đăng Story thành công! (ID: {story_id})", flush=True)
+                self._log(f"✅ [Instagram Story] Đã đăng Story thành công! (ID: {story_id})")
                 return {"success": True, "story_id": story_id}
             else:
-                print(f"  ❌ [Instagram Story] Publish thất bại: {pub_res}", flush=True)
+                self._log(f"  ❌ [Instagram Story] Publish thất bại: {pub_res}")
                 return None
         except Exception as e:
-            print(f"  ❌ [Instagram Story] Lỗi: {e}", flush=True)
+            self._log(f"  ❌ [Instagram Story] Lỗi: {e}")
             return None
 
     def _get_direct_video_url(self, video_path: str, log_cb: Optional[Callable[[str], None]] = None) -> Optional[str]:

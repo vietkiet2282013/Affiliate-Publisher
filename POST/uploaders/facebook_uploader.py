@@ -7,6 +7,31 @@ import datetime
 import requests
 from typing import Optional, Dict, Any, List, Callable
 
+try:
+    from hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+except ImportError:
+    try:
+        from .hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+    except ImportError:
+        import unicodedata
+        def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
+            if not text: return ""
+            s = re.sub(r'^#+', '', str(text).strip())
+            s = s.replace('đ', 'd').replace('Đ', 'D')
+            nfkd = unicodedata.normalize('NFKD', s)
+            s = "".join([c for c in nfkd if not unicodedata.combining(c)])
+            s = re.sub(r'[^a-zA-Z0-9]', '', s)
+            return s if keep_case else s.lower()
+        def sanitize_caption_hashtags(text: str) -> str:
+            if not text: return ""
+            seen = set()
+            def _r(m):
+                c = to_clean_hashtag(m.group(0))
+                if not c or c.lower() in seen: return ""
+                seen.add(c.lower())
+                return f"#{c}"
+            return re.sub(r'#[\w\u0080-\uffff]+', _r, text)
+
 class FacebookReelsUploader:
     def __init__(self, page_id: str, access_token: str, api_version: str = "v19.0"):
         self.page_id = str(page_id).strip()
@@ -16,7 +41,10 @@ class FacebookReelsUploader:
         self.last_error = ""
 
     def _log(self, msg: str, log_cb: Optional[Callable[[str], None]] = None):
-        print(msg, flush=True)
+        try:
+            print(msg, flush=True)
+        except Exception:
+            pass
         if log_cb and callable(log_cb):
             try:
                 log_cb(msg)
@@ -56,21 +84,36 @@ class FacebookReelsUploader:
         file_size = os.path.getsize(video_path)
         self._log(f"[Facebook Reels] 📁 Tệp: {os.path.basename(video_path)} | {file_size / (1024*1024):.2f} MB", log_cb)
 
-        # Bước 1: Start session
+        # Bước 1: Start session (Có cơ chế thử lại nếu Meta bận hoặc giới hạn tạm thời)
         self._log("⏳ [Facebook 1/3] Khởi tạo phiên upload...", log_cb)
         init_url = f"{self.base_url}/{self.page_id}/video_reels"
-        try:
-            init_res = requests.post(init_url, data={"upload_phase": "start", "access_token": self.access_token}, timeout=20).json()
-        except Exception as ie:
-            self.last_error = f"Không thể kết nối API Facebook khởi tạo: {ie}"
-            self._log(f"❌ {self.last_error}", log_cb)
-            return {"success": False, "error": self.last_error}
+        init_res = {}
+        for init_attempt in range(1, 4):
+            try:
+                r = requests.post(init_url, data={"upload_phase": "start", "access_token": self.access_token}, timeout=25)
+                init_res = r.json()
+            except Exception as ie:
+                self.last_error = f"Không thể kết nối API Facebook khởi tạo (lần {init_attempt}): {ie}"
+                self._log(f"⚠️ {self.last_error}", log_cb)
+                time.sleep(4)
+                continue
 
-        if "error" in init_res:
-            err_msg = init_res['error'].get('message') or str(init_res['error'])
-            self.last_error = f"Lỗi khởi tạo Facebook: {err_msg}"
-            self._log(f"❌ {self.last_error}", log_cb)
-            return {"success": False, "error": self.last_error}
+            if "error" in init_res:
+                err_info = init_res['error']
+                err_code = err_info.get('code')
+                err_msg = err_info.get('message') or str(err_info)
+                if err_code == 4 or "request limit" in err_msg.lower():
+                    self._log(f"⏳ Meta đang giới hạn tạm thời (App request limit), đợi 12s rồi thử lại...", log_cb)
+                    time.sleep(12)
+                    continue
+                else:
+                    self.last_error = f"Lỗi khởi tạo Facebook: {err_msg}"
+                    self._log(f"❌ {self.last_error}", log_cb)
+                    return {"success": False, "error": self.last_error}
+
+            if init_res.get("video_id") and init_res.get("upload_url"):
+                break
+            time.sleep(3)
 
         video_id = init_res.get("video_id")
         upload_url = init_res.get("upload_url")
@@ -79,7 +122,7 @@ class FacebookReelsUploader:
             self._log(f"❌ {self.last_error}", log_cb)
             return {"success": False, "error": self.last_error}
 
-        # Bước 2: Binary transfer
+        # Bước 2: Binary transfer (Truyền stream dữ liệu trực tiếp với cơ chế tự động thử lại 3 lần)
         self._log("🚀 [Facebook 2/3] Đang tải dữ liệu video lên Meta...", log_cb)
         headers = {
             "Authorization": f"OAuth {self.access_token}",
@@ -87,18 +130,31 @@ class FacebookReelsUploader:
             "file_size": str(file_size),
             "Content-Type": "application/octet-stream"
         }
-        try:
-            with open(video_path, "rb") as f:
-                video_bytes = f.read()
+        upload_success = False
+        max_retries = 3
+        for attempt in range(1, max_retries + 1):
+            try:
+                if attempt > 1:
+                    self._log(f"🔄 [Facebook 2/3] Đang thử tải lại video lên Meta (Lần {attempt}/{max_retries})...", log_cb)
+                    time.sleep(3 * attempt)
 
-            upload_res = requests.post(upload_url, headers=headers, data=video_bytes, timeout=600)
-            if upload_res.status_code not in [200, 201]:
-                self.last_error = f"Lỗi khi tải dữ liệu video lên Facebook (HTTP {upload_res.status_code}): {upload_res.text[:150]}"
-                self._log(f"❌ {self.last_error}", log_cb)
-                return {"success": False, "error": self.last_error}
-        except Exception as ue:
-            self.last_error = f"Ngoại lệ khi upload video lên Facebook: {ue}"
-            self._log(f"❌ {self.last_error}", log_cb)
+                # Dùng streaming file trực tiếp thay vì nạp toàn bộ file vào RAM để tránh nghẽn socket write buffer
+                with open(video_path, "rb") as f:
+                    upload_res = requests.post(upload_url, headers=headers, data=f, timeout=(30, 600))
+
+                if upload_res.status_code in [200, 201]:
+                    upload_success = True
+                    break
+                else:
+                    self.last_error = f"Lỗi khi tải dữ liệu video lên Facebook (HTTP {upload_res.status_code}): {upload_res.text[:150]}"
+                    self._log(f"⚠️ {self.last_error}", log_cb)
+            except Exception as ue:
+                self.last_error = f"Ngoại lệ khi upload video lên Facebook (lần {attempt}): {ue}"
+                self._log(f"⚠️ {self.last_error}", log_cb)
+                if attempt == max_retries:
+                    return {"success": False, "error": self.last_error}
+
+        if not upload_success:
             return {"success": False, "error": self.last_error}
 
         # Bước 3: Finish & Publish
@@ -115,16 +171,18 @@ class FacebookReelsUploader:
             c_first_clean = re.sub(r'#[\w\u0080-\uffff]+', '', c_first).strip()
             clean_title = c_first_clean or "Video mới"
 
-        # Trích xuất toàn bộ hashtags từ cả caption và title, loại bỏ trùng lặp
+        # Trích xuất toàn bộ hashtags từ cả caption và title, chuẩn hóa 100% KHÔNG DẤU và loại bỏ trùng lặp
         combined_text = f"{caption or ''} {title or ''}"
         raw_tags = re.findall(r'#[\w\u0080-\uffff]+', combined_text)
         seen_tags = set()
         unique_tags = []
         for t in raw_tags:
-            tl = t.lower()
-            if tl not in seen_tags:
-                seen_tags.add(tl)
-                unique_tags.append(t)
+            c = to_clean_hashtag(t)
+            if c:
+                tl = c.lower()
+                if tl not in seen_tags:
+                    seen_tags.add(tl)
+                    unique_tags.append(f"#{c}")
         hashtags_str = " ".join(unique_tags)
 
         # Tạo caption chuẩn theo đúng định dạng user yêu cầu
@@ -136,6 +194,7 @@ class FacebookReelsUploader:
             reel_description = hashtags_str
         else:
             reel_description = "Video mới"
+        reel_description = sanitize_caption_hashtags(reel_description)
 
         self._log(f"[Facebook Reels] 📝 Caption chuẩn: {reel_description.replace(chr(10), ' ')}", log_cb)
 
@@ -152,14 +211,35 @@ class FacebookReelsUploader:
         else:
             finish_payload["video_state"] = "PUBLISHED"
 
-        try:
-            finish_res = requests.post(f"{self.base_url}/{self.page_id}/video_reels", data=finish_payload, timeout=20).json()
-        except Exception as fe:
-            self.last_error = f"Ngoại lệ khi xuất bản Facebook Reel: {fe}"
-            self._log(f"❌ {self.last_error}", log_cb)
-            return {"success": False, "error": self.last_error}
+        finish_res = {}
+        for finish_attempt in range(1, 4):
+            try:
+                r = requests.post(f"{self.base_url}/{self.page_id}/video_reels", data=finish_payload, timeout=30)
+                finish_res = r.json()
+            except Exception as fe:
+                self.last_error = f"Ngoại lệ khi xuất bản Facebook Reel (lần {finish_attempt}): {fe}"
+                self._log(f"⚠️ {self.last_error}", log_cb)
+                time.sleep(4)
+                continue
 
-        if "error" in finish_res or not finish_res.get("success", False):
+            if "error" in finish_res:
+                err_info = finish_res.get("error", {})
+                err_code = err_info.get("code")
+                err_msg = err_info.get("message", "")
+                if err_code == 4 or "request limit" in err_msg.lower():
+                    self._log(f"⏳ Meta đang giới hạn request tạm thời, đợi 12s rồi thử lại...", log_cb)
+                    time.sleep(12)
+                    continue
+                else:
+                    self.last_error = f"Lỗi xuất bản Facebook Reel: {err_msg}"
+                    self._log(f"❌ {self.last_error}", log_cb)
+                    return {"success": False, "error": self.last_error}
+
+            if finish_res.get("success", False):
+                break
+            time.sleep(3)
+
+        if not finish_res.get("success", False):
             err_msg = finish_res.get("error", {}).get("message") if isinstance(finish_res.get("error"), dict) else str(finish_res)
             self.last_error = f"Lỗi xuất bản Facebook Reel: {err_msg}"
             self._log(f"❌ {self.last_error}", log_cb)

@@ -11,13 +11,25 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import Blueprint, request, jsonify
 
 # Đường dẫn gốc
-AFFILIATE_ROOT = r"C:\Affiliate"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+_parent_cand = os.path.dirname(BASE_DIR.rstrip("/\\"))
+if os.path.exists(os.path.join(_parent_cand, "Affiliate")):
+    AFFILIATE_ROOT = os.path.join(_parent_cand, "Affiliate")
+elif os.path.exists(r"C:\Affiliate"):
+    AFFILIATE_ROOT = r"C:\Affiliate"
+else:
+    AFFILIATE_ROOT = _parent_cand
+
 PYTHON_EXE = os.path.join(AFFILIATE_ROOT, "python311", "python.exe")
 if not os.path.exists(PYTHON_EXE):
-    PYTHON_EXE = sys.executable or "python"
+    PYTHON_EXE = sys.executable or "python3"
 
 if AFFILIATE_ROOT not in sys.path:
     sys.path.insert(0, AFFILIATE_ROOT)
+
+FARM_DIR = os.path.join(BASE_DIR, "farm_automation")
+if os.path.exists(FARM_DIR) and FARM_DIR not in sys.path:
+    sys.path.insert(0, FARM_DIR)
 
 import requests
 from open_all_adspower_profiles import INSTANCES, load_custom_keys, get_actual_port, ensure_instance_running
@@ -343,8 +355,8 @@ def run_automation_action():
             if os.path.exists(r"C:\Users\ADMIN\.local\bin\uv.exe")
             else [PYTHON_EXE, "-u", os.path.join(AFFILIATE_ROOT, "CapCut_Auto_Batch", "auto_batch_capcut.py")]
         ),
-        "merge_shopee": [PYTHON_EXE, "-u", os.path.join(AFFILIATE_ROOT, "auto_batch_master_shopee.py")],
-        "flop_rescue": [PYTHON_EXE, "-u", os.path.join(AFFILIATE_ROOT, "auto_rescue_flop.py")]
+        "merge_shopee": [PYTHON_EXE, "-u", os.path.join(BASE_DIR, "auto_batch_master_shopee.py") if os.path.exists(os.path.join(BASE_DIR, "auto_batch_master_shopee.py")) else os.path.join(AFFILIATE_ROOT, "auto_batch_master_shopee.py")],
+        "flop_rescue": [PYTHON_EXE, "-u", os.path.join(BASE_DIR, "auto_rescue_flop.py") if os.path.exists(os.path.join(BASE_DIR, "auto_rescue_flop.py")) else os.path.join(AFFILIATE_ROOT, "auto_rescue_flop.py"), "--force"]
     }
 
     if action not in action_map:
@@ -409,7 +421,10 @@ def stop_job(job_id):
         proc = job.get("proc")
         if proc and proc.poll() is None:
             try:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                else:
+                    proc.kill()
                 job["status"] = "STOPPED"
                 job["ended_at"] = datetime.datetime.now().strftime("%H:%M:%S")
                 return jsonify({"success": True, "message": "Đã dừng tiến trình thành công!"})
@@ -453,7 +468,10 @@ def cancel_farming():
                 proc = job.get("proc")
                 if proc and proc.poll() is None:
                     try:
-                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                        if os.name == "nt":
+                            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+                        else:
+                            proc.kill()
                     except Exception:
                         try: proc.kill()
                         except Exception: pass

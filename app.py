@@ -833,6 +833,36 @@ app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024  # 500MB max upload
 
 
+@app.after_request
+def compress_large_json_html(response):
+    """Nén gzip tự động các response JSON/HTML lớn (>8KB) để tăng tốc tải tab Thống kê & Dashboard."""
+    try:
+        if (
+            response.direct_passthrough
+            or response.status_code < 200
+            or response.status_code >= 300
+            or "Content-Encoding" in response.headers
+            or "gzip" not in (request.headers.get("Accept-Encoding") or "").lower()
+        ):
+            return response
+        ctype = (response.content_type or "").lower()
+        if "application/json" not in ctype and "text/html" not in ctype:
+            return response
+        data = response.get_data()
+        if not data or len(data) < 8192:
+            return response
+        import gzip
+        gz_data = gzip.compress(data, compresslevel=5)
+        if len(gz_data) < len(data):
+            response.set_data(gz_data)
+            response.headers["Content-Encoding"] = "gzip"
+            response.headers["Content-Length"] = str(len(gz_data))
+            response.headers.add("Vary", "Accept-Encoding")
+    except Exception:
+        pass
+    return response
+
+
 
 
 
@@ -879,6 +909,16 @@ try:
 
 
     register_automation_routes(app)
+    try:
+        from remote_bridge import register_remote_bridge_routes
+        register_remote_bridge_routes(app)
+    except Exception as _e_rb:
+        print(f"⚠️ Không thể đăng ký remote_bridge_routes: {_e_rb}")
+    try:
+        from shopee_automation import register_shopee_routes
+        register_shopee_routes(app)
+    except Exception as _e_sp:
+        print(f"⚠️ Không thể đăng ký shopee_routes: {_e_sp}")
 
 
 
@@ -1350,6 +1390,50 @@ brands_lock = threading.Lock()
 
 
 
+def _push_macos_task_notification(task: dict):
+    """Đẩy thông báo native lên macOS Notification Center khi 1 tác vụ kênh hoàn tất hoặc lỗi (chạy bất đồng bộ, không block)."""
+    if sys.platform != "win32" and sys.platform == "darwin" and isinstance(task, dict):
+        try:
+            st = task.get("status")
+            if st not in ("COMPLETED", "FAILED"):
+                return
+            brand = task.get("brand_name") or task.get("brand_key") or "Kênh Affiliate"
+            vname = task.get("video_name") or ""
+            target = ((task.get("params") or {}).get("adspower_target") or "mac").lower()
+            host_tag = " [Windows]" if target == "windows" else ""
+            succ = [str(p).upper() for p in (task.get("successful_platforms") or [])]
+            fail = [str(p).upper() for p in (task.get("failed_platforms") or [])]
+            is_retry = bool(task.get("retried_from"))
+            prefix = "🔁 " if is_retry else ""
+            if st == "COMPLETED":
+                title = f"{prefix}✅ Đã đăng xong{host_tag}: {brand}"
+                plats_txt = f"Nền tảng: {', '.join(succ)}" if succ else "Đã xuất bản thành công!"
+                body = f"{vname}\n{plats_txt}".strip()
+                sound = "Glass"
+            else:
+                title = f"{prefix}❌ Đăng lỗi{host_tag}: {brand}"
+                parts = []
+                if fail:
+                    parts.append(f"Lỗi: {', '.join(fail)}")
+                if succ:
+                    parts.append(f"OK: {', '.join(succ)}")
+                detail = " | ".join(parts) if parts else (task.get("progress_detail") or "Đăng thất bại")
+                body = f"{vname}\n{detail}".strip()
+                sound = "Basso"
+            as_code = 'on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run'
+            import subprocess
+            subprocess.Popen(
+                ["osascript", "-e", as_code, body[:240], title[:120], sound],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            pass
+
+
+_SAFE_JSON_WRITE_LOCK = threading.RLock()
+
+
 def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
@@ -1358,7 +1442,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-    """Ghi file JSON an toàn qua file tạm để tránh corrupt / race condition."""
+    """Ghi file JSON an toàn qua file tạm kèm lock tránh corrupt / race condition."""
 
 
 
@@ -1366,7 +1450,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-    tmp_path = f"{file_path}.tmp.{os.getpid()}"
+    tmp_path = f"{file_path}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}"
 
 
 
@@ -1374,7 +1458,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-    try:
+    with _SAFE_JSON_WRITE_LOCK:
 
 
 
@@ -1382,7 +1466,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-        os.makedirs(os.path.dirname(file_path), exist_ok=True)
+        try:
 
 
 
@@ -1390,7 +1474,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-        with open(tmp_path, "w", encoding="utf-8") as f:
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
 
 
 
@@ -1398,7 +1482,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-            json.dump(data, f, ensure_ascii=False, indent=indent)
+            with open(tmp_path, "w", encoding="utf-8") as f:
 
 
 
@@ -1406,7 +1490,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-            f.flush()
+                json.dump(data, f, ensure_ascii=False, indent=indent)
 
 
 
@@ -1414,7 +1498,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-            os.fsync(f.fileno())
+                f.flush()
 
 
 
@@ -1422,7 +1506,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-        os.replace(tmp_path, file_path)
+                os.fsync(f.fileno())
 
 
 
@@ -1430,7 +1514,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-    except Exception as e:
+            os.replace(tmp_path, file_path)
 
 
 
@@ -1438,7 +1522,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-        if os.path.exists(tmp_path):
+        except Exception as e:
 
 
 
@@ -1446,7 +1530,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-            try:
+            if os.path.exists(tmp_path):
 
 
 
@@ -1454,7 +1538,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-                os.remove(tmp_path)
+                try:
 
 
 
@@ -1462,7 +1546,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-            except Exception:
+                    os.remove(tmp_path)
 
 
 
@@ -1470,7 +1554,7 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-                pass
+                except Exception:
 
 
 
@@ -1478,7 +1562,15 @@ def safe_json_write(file_path: str, data: dict, indent: int = 2):
 
 
 
-        raise e
+                    pass
+
+
+
+
+
+
+
+            raise e
 
 
 
@@ -29763,13 +29855,7 @@ def _execute_upload_task(task_id, params):
 
 
     title = params["title"]
-    upload_modes = params.get("upload_modes") or {}
-    if not isinstance(upload_modes, dict):
-        upload_modes = {}
-    _stored_plat_modes = load_platform_upload_modes()
-    for _p in ["facebook", "instagram", "youtube", "threads"]:
-        if _p not in upload_modes:
-            upload_modes[_p] = _stored_plat_modes.get(_p, "adspower" if _p == "threads" else "api")
+    upload_modes = get_effective_upload_modes_for_brand(brand_key, params.get("upload_modes"))
 
 
 
@@ -31786,6 +31872,62 @@ def _execute_upload_task(task_id, params):
 
 
 
+    adspower_target = (params.get("adspower_target") or "mac").lower().strip()
+    threads_mode_cfg = (upload_modes.get("threads") if isinstance(upload_modes, dict) else None) or params.get("threads_upload_mode") or load_threads_upload_mode() or "adspower"
+    tiktok_as_draft_flag = (brand_key in ("noi_that_dung_that", "dung_roi_moi_noi"))
+    if adspower_target == "windows" and sys.platform != "win32":
+        from remote_bridge import split_platforms_by_execution_host, execute_adspower_platforms_on_windows
+        mac_local_plats, win_adspower_plats = split_platforms_by_execution_host(
+            brand_key=brand_key,
+            platforms=platforms,
+            upload_modes=upload_modes,
+            threads_mode=threads_mode_cfg,
+            ig_threads_deferred=ig_threads_deferred,
+            is_manual=False
+        )
+        if win_adspower_plats:
+            win_comments_map = {
+                "instagram": comments_list_ig or comments_list or [],
+                "threads": comments_list_th or comments_list or [],
+                "facebook": comments_list_fb or comments_list or [],
+                "youtube": comments_list_yt or comments_list or [],
+            }
+            win_expected_users = {
+                "instagram": b_data.get("instagram", {}).get("username"),
+                "threads": b_data.get("threads", {}).get("username"),
+            }
+            brand_display_win = b_data.get("name", brand_key)
+            win_tags = [brand_display_win] + (youtube_tags or []) + default_tags
+            win_res = execute_adspower_platforms_on_windows(
+                task_id=task_id,
+                task=task,
+                cancelled_tasks=cancelled_tasks,
+                brand_key=brand_key,
+                brand_name=brand_display_win,
+                adspower_id=b_data.get("adspower_id") or "",
+                mac_video_path=video_path,
+                title=title,
+                caption=caption,
+                win_platforms=win_adspower_plats,
+                comments_map=win_comments_map,
+                expected_usernames=win_expected_users,
+                youtube_tags=win_tags,
+                privacy="public",
+                is_manual=False,
+                tiktok_as_draft=tiktok_as_draft_flag,
+                schedule_time=schedule_time if is_scheduled else None
+            )
+            results.update(win_res.get("results") or {})
+            for _sp in (win_res.get("successful_platforms") or []):
+                if _sp not in successful_platforms:
+                    successful_platforms.append(_sp)
+                completed_count += 1
+            for _fp in (win_res.get("failed_platforms") or []):
+                if _fp not in failed_platforms and _fp not in successful_platforms:
+                    failed_platforms.append(_fp)
+                completed_count += 1
+            task["progress"] = int(completed_count / max(1, total_platforms) * 100)
+            platforms = mac_local_plats
     # ── 0. TIKTOK (AdsPower Studio Web - Điền thông tin & Lưu Bản Nháp DRAFT ĐẦU TIÊN) ──
 
 
@@ -32138,7 +32280,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-                    as_draft=False
+                    as_draft=(brand_key in ("noi_that_dung_that", "dung_roi_moi_noi"))
 
 
 
@@ -32155,30 +32297,13 @@ def _execute_upload_task(task_id, params):
 
 
                 if res_tt.get("success"):
-
-
-
-
-
-
-
-                    results["TikTok"] = "Đã điền tiêu đề (Sẵn sàng để đăng tay)"
-
-
-
-
-
-
-
                     successful_platforms.append("tiktok")
-
-
-
-
-
-
-
-                    task["logs"].append("✅ TikTok Studio: Đã tải video và điền TIÊU ĐỀ thành công! Tab mới mở sẵn để bạn tự làm tay nốt phần đăng/gắn giỏ hàng.")
+                    if res_tt.get("mode") == "draft":
+                        results["TikTok"] = "Đã lưu bản nháp TikTok Studio (Draft)"
+                        task["logs"].append("✅ TikTok Studio: Đã tải video, điền tiêu đề và LƯU BẢN NHÁP (Draft) thành công!")
+                    else:
+                        results["TikTok"] = "Đã điền tiêu đề (Sẵn sàng để đăng tay)"
+                        task["logs"].append("✅ TikTok Studio: Đã tải video và điền TIÊU ĐỀ thành công! Tab mới mở sẵn để bạn tự làm tay nốt phần đăng/gắn giỏ hàng.")
 
 
 
@@ -37114,7 +37239,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-            threads_mode = load_threads_upload_mode() or params.get("threads_upload_mode") or "adspower"
+            threads_mode = (upload_modes.get("threads") if isinstance(upload_modes, dict) else None) or params.get("threads_upload_mode") or load_threads_upload_mode() or "adspower"
 
 
 
@@ -38147,7 +38272,7 @@ def _execute_upload_task(task_id, params):
                     try:
                         from adspower_manual_poster import AdsPowerManualPoster
                         poster = AdsPowerManualPoster()
-                        ig_cmts = comments_list or []
+                        ig_cmts = comments_list_ig or comments_list or []
                         res_ig = poster.post_all(
                             profile_id=adspower_id,
                             video_path=video_path,
@@ -38156,6 +38281,7 @@ def _execute_upload_task(task_id, params):
                             platforms=["instagram"],
                             comments_map={"instagram": ig_cmts},
                             privacy="public",
+                            expected_username=b_data.get("instagram", {}).get("username"),
                             progress_cb=lambda pct, msg: task["logs"].append(f"  [AdsPower IG {pct}%] {msg}")
                         )
                         if res_ig and res_ig.get("success"):
@@ -40180,6 +40306,7 @@ def _execute_upload_task(task_id, params):
 
 
         save_persisted_tasks()
+        _push_macos_task_notification(task)
 
 
 
@@ -40691,391 +40818,77 @@ def run_manual_adspower_task(task_id, params):
 
 
 
-        from adspower_manual_poster import AdsPowerManualPoster
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         brands = load_brands()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        profile_id = brands.get(brand_key, {}).get("adspower_id")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        poster = AdsPowerManualPoster()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        poster.post_all(
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            profile_id=profile_id,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            video_path=video_path,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            title=title,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            caption=caption,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            platforms=platforms,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            comments_map=comments_map,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            privacy=privacy,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            progress_cb=progress_callback
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        )
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        task["status"] = "COMPLETED"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        task["progress"] = 100
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        task["progress_detail"] = "Đã đăng hoàn tất 4 nền tảng và bình luận link affiliate!"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] 🎉 Hoàn tất đăng 4 nền tảng và comment affiliate!")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        task["results"] = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "YouTube": "Đã xuất bản (Không công khai / Unlisted)",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "Facebook": "Đã xuất bản Facebook Reels",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "Instagram": "Đã xuất bản Instagram Reels",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "Threads": "Đã xuất bản Threads"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        }
+        b_info = brands.get(brand_key, {})
+        profile_id = b_info.get("adspower_id")
+        adspower_target = (params.get("adspower_target") or "mac").lower().strip()
+        if adspower_target == "windows" and sys.platform != "win32":
+            from remote_bridge import execute_adspower_platforms_on_windows
+            win_res = execute_adspower_platforms_on_windows(
+                task_id=task_id,
+                task=task,
+                cancelled_tasks=cancelled_tasks,
+                brand_key=brand_key,
+                brand_name=brand_name,
+                adspower_id=profile_id or "",
+                mac_video_path=video_path,
+                title=title,
+                caption=caption,
+                win_platforms=platforms,
+                comments_map=comments_map,
+                expected_usernames={
+                    "instagram": b_info.get("instagram", {}).get("username"),
+                    "threads": b_info.get("threads", {}).get("username"),
+                },
+                youtube_tags=[],
+                privacy=privacy,
+                is_manual=True,
+                tiktok_as_draft=False,
+                schedule_time=None
+            )
+            task["results"] = win_res.get("results") or {}
+            task["successful_platforms"] = win_res.get("successful_platforms") or []
+            task["failed_platforms"] = win_res.get("failed_platforms") or []
+            task["progress"] = 100
+            if task["failed_platforms"]:
+                task["status"] = "FAILED"
+                task["progress_detail"] = f"Lỗi trên Windows AdsPower: {', '.join(task['failed_platforms'])}"
+            else:
+                task["status"] = "COMPLETED"
+                task["progress_detail"] = "Đã đăng hoàn tất trên AdsPower Windows!"
+        else:
+            from adspower_manual_poster import AdsPowerManualPoster
+            poster = AdsPowerManualPoster()
+            res_manual = poster.post_all(
+                profile_id=profile_id,
+                video_path=video_path,
+                title=title,
+                caption=caption,
+                platforms=platforms,
+                comments_map=comments_map,
+                privacy=privacy,
+                expected_username=b_info.get("instagram", {}).get("username"),
+                progress_cb=progress_callback
+            )
+            task["progress"] = 100
+            if isinstance(res_manual, dict) and not res_manual.get("success", True):
+                task["status"] = "FAILED"
+                task["successful_platforms"] = res_manual.get("platforms") or []
+                task["failed_platforms"] = list((res_manual.get("failed_errors") or {}).keys())
+                task["progress_detail"] = res_manual.get("message") or "Có lỗi khi đăng qua AdsPower"
+            else:
+                task["status"] = "COMPLETED"
+                task["successful_platforms"] = list(platforms)
+                task["failed_platforms"] = []
+                task["progress_detail"] = "Đã đăng hoàn tất và bình luận link affiliate!"
+                task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] 🎉 Hoàn tất đăng qua AdsPower và comment affiliate!")
+                task["results"] = {
+                    "YouTube": "Đã xuất bản (Không công khai / Unlisted)",
+                    "Facebook": "Đã xuất bản Facebook Reels",
+                    "Instagram": "Đã xuất bản Instagram Reels",
+                    "Threads": "Đã xuất bản Threads"
+                }
+        _push_macos_task_notification(task)
 
 
 
@@ -41107,7 +40920,7 @@ def run_manual_adspower_task(task_id, params):
 
 
 
-            new_vpath = move_posted_video_folder_to_published(video_path, lambda m: task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] {m}"))
+            new_vpath = move_posted_video_folder_to_published(video_path, lambda m: task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] {m}")) if task.get("status") == "COMPLETED" else None
 
 
 
@@ -41724,6 +41537,8 @@ def start_upload():
 
 
             return jsonify({"success": False, "message": f"Không tìm thấy file video: {video_path}"}), 400
+        if os.path.getsize(video_path) < 10240:
+            return jsonify({"success": False, "message": f"❌ File video bị rỗng/lỗi (< 10KB): {os.path.basename(video_path)}"}), 400
 
 
 
@@ -42779,22 +42594,9 @@ def start_upload():
 
 
 
+        adspower_target = (data.get("adspower_target") or "mac").lower().strip()
         params = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            "adspower_target": adspower_target,
             "brand_key": brand_key,
 
 
@@ -42931,8 +42733,8 @@ def start_upload():
 
 
 
-            "upload_modes": data.get("upload_modes") or load_platform_upload_modes(),
-            "threads_upload_mode": load_threads_upload_mode() or data.get("threads_upload_mode") or "adspower",
+            "upload_modes": get_effective_upload_modes_for_brand(brand_key, data.get("upload_modes")),
+            "threads_upload_mode": get_effective_upload_modes_for_brand(brand_key, data.get("upload_modes")).get("threads", "adspower"),
             "strict_mode": strict_mode
 
 
@@ -44422,6 +44224,7 @@ def start_manual_adspower_upload():
 
 
             "brand_key": brand_key,
+            "adspower_target": (data.get("adspower_target") or "mac").lower().strip(),
 
 
 
@@ -46087,21 +45890,7 @@ def start_batch_upload():
 
 
             params = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                "adspower_target": (data.get("adspower_target") or "mac").lower().strip(),
                 "brand_key": brand_key,
 
 
@@ -46238,8 +46027,8 @@ def start_batch_upload():
 
 
 
-                "upload_modes": job.get("upload_modes") or batch_upload_modes,
-                    "threads_upload_mode": job.get("threads_upload_mode") or batch_threads_mode,
+                "upload_modes": get_effective_upload_modes_for_brand(job.get("brand_key"), job.get("upload_modes") or batch_upload_modes),
+                    "threads_upload_mode": get_effective_upload_modes_for_brand(job.get("brand_key"), job.get("upload_modes") or batch_upload_modes).get("threads", batch_threads_mode),
             "strict_mode": strict_mode
 
 
@@ -48831,21 +48620,7 @@ def retry_failed_tasks():
 
 
                 params = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                    "adspower_target": (data.get("adspower_target") or (t.get("params") or {}).get("adspower_target") or "mac").lower().strip(),
                     "brand_key": t.get("brand_key"),
 
 
@@ -49071,6 +48846,17 @@ def retry_failed_tasks():
 
 
             retry_params["schedule_time"] = None  # Đăng ngay khi thử lại
+            if data.get("adspower_target"):
+                retry_params["adspower_target"] = str(data.get("adspower_target")).lower().strip()
+            elif not retry_params.get("adspower_target"):
+                retry_params["adspower_target"] = "mac"
+            if isinstance(data.get("upload_modes"), dict) and data.get("upload_modes"):
+                retry_params["upload_modes"] = data.get("upload_modes")
+            if data.get("threads_upload_mode"):
+                retry_params["threads_upload_mode"] = data.get("threads_upload_mode")
+            _retry_modes = get_effective_upload_modes_for_brand(old_task.get("brand_key") if isinstance(locals().get("old_task"), dict) else None, retry_params.get("upload_modes"))
+            _mode_tags = [f"{_p.upper()} ➔ {(_retry_modes.get(_p) or ('adspower' if _p in ('threads', 'tiktok') else 'api')).upper()}" for _p in failed_platforms]
+            _target_label = "Windows (192.168.1.3)" if retry_params.get("adspower_target") == "windows" else "Mac (Cục bộ)"
 
 
 
@@ -49406,7 +49192,8 @@ def retry_failed_tasks():
 
 
 
-                    f"🎯 Nền tảng thử lại: {', '.join(failed_platforms)} (các nền tảng đã thành công được bỏ qua)"
+                    f"🎯 Nền tảng thử lại: {', '.join(failed_platforms)} (các nền tảng đã thành công được bỏ qua)",
+                    f"⚙️ Chế độ thử lại: {', '.join(_mode_tags)} | Máy AdsPower: {_target_label}"
 
 
 
@@ -54964,108 +54751,222 @@ def get_youtube_unreplied_comments():
     force_refresh = request.args.get("force_refresh", "").lower() in ("true", "1", "yes")
     brand_filter = request.args.get("brand_key", "").strip()
     cache_file = os.path.join(POST_DIR, "config", "youtube_unreplied_comments_cache.json")
-    
-    if os.path.exists(cache_file) and not force_refresh:
+
+    prev_cached_data = None
+    if os.path.exists(cache_file):
         try:
             with open(cache_file, "r", encoding="utf-8") as f:
-                cached_data = json.load(f)
-            comments = cached_data.get("comments", [])
-            if brand_filter and brand_filter.lower() != "all":
-                comments = [c for c in comments if c.get("brand_key") == brand_filter]
-            return jsonify({
-                "success": True,
-                "total_unreplied": len(comments),
-                "all_count": cached_data.get("total_unreplied", 0),
-                "updated_at": cached_data.get("updated_at", ""),
-                "comments": comments
-            })
-        except Exception as e:
+                prev_cached_data = json.load(f)
+            cache_age_sec = time.time() - os.path.getmtime(cache_file)
+            if not force_refresh and cache_age_sec <= 14400:
+                comments = prev_cached_data.get("comments", [])
+                if brand_filter and brand_filter.lower() != "all":
+                    comments = [c for c in comments if c.get("brand_key") == brand_filter]
+                return jsonify({
+                    "success": True,
+                    "total_unreplied": len(comments),
+                    "all_count": prev_cached_data.get("total_unreplied", 0),
+                    "updated_at": prev_cached_data.get("updated_at", ""),
+                    "comments": comments
+                })
+        except Exception:
             pass
 
+    prev_by_brand = {}
+    if isinstance(prev_cached_data, dict):
+        for c in prev_cached_data.get("comments", []) or []:
+            bk = c.get("brand_key")
+            if bk:
+                prev_by_brand.setdefault(bk, []).append(c)
+
     try:
+        import html as _html
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import datetime
         from google.oauth2.credentials import Credentials
         from googleapiclient.discovery import build
-        from datetime import datetime
-        
+        try:
+            import httplib2
+            import google_auth_httplib2
+        except Exception:
+            httplib2 = None
+            google_auth_httplib2 = None
+
         brands = load_brands()
         tok_dir = os.path.join(POST_DIR, "credentials", "youtube_tokens")
-        all_unreplied = []
-        
-        for b_key, b_cfg in brands.items():
+
+        def _scan_one_channel(b_key, b_cfg):
             tok_file = os.path.join(tok_dir, f"{b_key}.json")
             if not os.path.exists(tok_file):
-                continue
+                return b_key, None, []
             try:
                 with open(tok_file, "r", encoding="utf-8") as fh:
                     t_data = json.load(fh)
                 if not t_data.get("refresh_token") and not t_data.get("token"):
-                    continue
+                    return b_key, None, []
                 creds = Credentials.from_authorized_user_info(t_data)
-                yt = build("youtube", "v3", credentials=creds)
-                
+                if httplib2 is not None and google_auth_httplib2 is not None:
+                    authed_http = google_auth_httplib2.AuthorizedHttp(creds, http=httplib2.Http(timeout=15))
+                    yt = build("youtube", "v3", http=authed_http, cache_discovery=False)
+                else:
+                    yt = build("youtube", "v3", credentials=creds, cache_discovery=False)
+
                 ch_res = yt.channels().list(mine=True, part="id,snippet").execute()
                 items = ch_res.get("items", [])
                 if not items:
-                    continue
-                ch_id = items[0]["id"]
-                ch_title = b_cfg.get("name", items[0]["snippet"]["title"])
-                
-                threads = yt.commentThreads().list(
-                    part="snippet,replies",
-                    allThreadsRelatedToChannelId=ch_id,
-                    maxResults=30,
-                    order="time"
-                ).execute()
-                
-                for it in threads.get("items", []):
+                    return b_key, True, []
+                ch_id = str(items[0]["id"]).strip()
+                ch_id_low = ch_id.lower()
+                ch_snip = items[0].get("snippet") or {}
+                ch_yt_title_low = str(ch_snip.get("title") or "").strip().lower()
+                ch_handle_low = str(ch_snip.get("customUrl") or "").strip().lower()
+                ch_title = b_cfg.get("name", ch_snip.get("title", b_key))
+                owner_names = {x for x in (ch_yt_title_low, ch_handle_low, str(ch_title).strip().lower()) if x}
+
+                def _is_owner_snippet(snip_obj):
+                    if not isinstance(snip_obj, dict):
+                        return False
+                    ac = str((snip_obj.get("authorChannelId") or {}).get("value") or "").strip().lower()
+                    if ac and ac == ch_id_low:
+                        return True
+                    adn = str(snip_obj.get("authorDisplayName") or "").strip().lower()
+                    if adn and adn in owner_names:
+                        return True
+                    return False
+
+                # Lấy tối đa 200 commentThreads gần nhất (2 trang x 100)
+                thread_items = []
+                page_token = None
+                for _ in range(2):
+                    threads_res = yt.commentThreads().list(
+                        part="snippet,replies",
+                        allThreadsRelatedToChannelId=ch_id,
+                        maxResults=100,
+                        order="time",
+                        pageToken=page_token
+                    ).execute()
+                    thread_items.extend(threads_res.get("items", []))
+                    page_token = threads_res.get("nextPageToken")
+                    if not page_token:
+                        break
+
+                ch_pending = []
+                ch_vids = set()
+                for it in thread_items:
                     snip = it.get("snippet", {})
                     top = snip.get("topLevelComment", {}).get("snippet", {})
+                    if _is_owner_snippet(top):
+                        continue
+
                     author = top.get("authorDisplayName")
-                    author_ch = top.get("authorChannelId", {}).get("value")
-                    text = top.get("textDisplay")
+                    _raw_txt = top.get("textOriginal") or top.get("textDisplay") or ""
+                    text = _html.unescape(_raw_txt.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n"))
                     published_at = top.get("publishedAt")
-                    reply_count = snip.get("totalReplyCount", 0)
+                    reply_count = int(snip.get("totalReplyCount", 0) or 0)
                     v_id = snip.get("videoId")
                     comment_id = it.get("id")
-                    
-                    if author_ch == ch_id:
+                    if not v_id:
                         continue
-                    
+
                     has_owner_reply = False
-                    if reply_count > 0 and "replies" in it:
-                        for rep in it["replies"].get("comments", []):
-                            rep_snip = rep.get("snippet", {})
-                            rep_author_ch = rep_snip.get("authorChannelId", {}).get("value")
-                            if rep_author_ch == ch_id:
-                                has_owner_reply = True
-                                break
-                    
-                    if not has_owner_reply and v_id:
-                        time_str = published_at
+                    embedded_reps = (it.get("replies") or {}).get("comments") or []
+                    for rep in embedded_reps:
+                        if _is_owner_snippet(rep.get("snippet", {})):
+                            has_owner_reply = True
+                            break
+
+                    # YouTube API commentThreads chỉ trả tối đa 5 replies gần nhất -> nếu totalReplyCount > số replies trả về, gọi comments.list kiểm tra đủ!
+                    if not has_owner_reply and reply_count > len(embedded_reps) and comment_id:
                         try:
-                            dt = datetime.fromisoformat(published_at.replace("Z", "+00:00"))
-                            time_str = dt.strftime("%H:%M %d/%m/%Y")
+                            full_reps = yt.comments().list(
+                                part="snippet",
+                                parentId=comment_id,
+                                maxResults=100
+                            ).execute()
+                            for rep in full_reps.get("items", []):
+                                if _is_owner_snippet(rep.get("snippet", {})):
+                                    has_owner_reply = True
+                                    break
                         except Exception:
                             pass
-                        
-                        all_unreplied.append({
+
+                    if not has_owner_reply:
+                        time_str = published_at
+                        pub_ts = 0.0
+                        try:
+                            dt = datetime.fromisoformat(str(published_at).replace("Z", "+00:00"))
+                            pub_ts = dt.timestamp()
+                            time_str = dt.astimezone().strftime("%H:%M %d/%m/%Y")
+                        except Exception:
+                            pass
+
+                        ch_vids.add(v_id)
+                        ch_pending.append({
                             "brand_key": b_key,
                             "brand_name": ch_title,
                             "channel_id": ch_id,
                             "comment_id": comment_id,
                             "video_id": v_id,
+                            "video_title": "Video YouTube",
                             "author": author,
                             "author_avatar": top.get("authorProfileImageUrl", ""),
                             "text": text,
                             "published_at": time_str,
+                            "published_ts": pub_ts,
                             "reply_count": reply_count,
                             "video_url": f"https://www.youtube.com/watch?v={v_id}&lc={comment_id}",
                             "studio_url": f"https://studio.youtube.com/video/{v_id}/comments"
                         })
+
+                if ch_pending and ch_vids:
+                    vid_title_map = {}
+                    vid_list = list(ch_vids)
+                    for i_v in range(0, len(vid_list), 50):
+                        try:
+                            v_res = yt.videos().list(part="snippet", id=",".join(vid_list[i_v:i_v+50])).execute()
+                            for v_it in v_res.get("items", []):
+                                vid_title_map[v_it["id"]] = (v_it.get("snippet") or {}).get("title") or ""
+                        except Exception:
+                            pass
+                    for c_obj in ch_pending:
+                        vt = vid_title_map.get(c_obj["video_id"])
+                        if vt:
+                            c_obj["video_title"] = vt
+
+                return b_key, True, ch_pending
             except Exception as e:
                 print(f"[YouTube Comments] Error scanning {b_key}: {e}")
-                
-        from datetime import datetime
+                return b_key, False, []
+
+        all_unreplied = []
+        ok_count = 0
+        fail_count = 0
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [pool.submit(_scan_one_channel, bk, bc) for bk, bc in brands.items()]
+            for fut in futures:
+                b_key, status, ch_items = fut.result()
+                if status is True:
+                    ok_count += 1
+                    all_unreplied.extend(ch_items)
+                elif status is False:
+                    fail_count += 1
+                    all_unreplied.extend(prev_by_brand.get(b_key, []))
+
+        # Nếu toàn bộ kênh đều lỗi mạng/DNS (offline) mà có cache cũ -> giữ nguyên cache cũ, không ghi đè mất dữ liệu
+        if ok_count == 0 and fail_count > 0 and isinstance(prev_cached_data, dict):
+            comments = prev_cached_data.get("comments", [])
+            if brand_filter and brand_filter.lower() != "all":
+                comments = [c for c in comments if c.get("brand_key") == brand_filter]
+            return jsonify({
+                "success": True,
+                "total_unreplied": len(comments),
+                "all_count": prev_cached_data.get("total_unreplied", 0),
+                "updated_at": prev_cached_data.get("updated_at", ""),
+                "comments": comments
+            })
+
+        all_unreplied.sort(key=lambda x: x.get("published_ts", 0), reverse=True)
+
         cache_data = {
             "total_unreplied": len(all_unreplied),
             "updated_at": datetime.now().strftime("%H:%M:%S %d/%m/%Y"),
@@ -55074,11 +54975,11 @@ def get_youtube_unreplied_comments():
         os.makedirs(os.path.dirname(cache_file), exist_ok=True)
         with open(cache_file, "w", encoding="utf-8") as f:
             json.dump(cache_data, f, ensure_ascii=False, indent=2)
-            
+
         comments = all_unreplied
         if brand_filter and brand_filter.lower() != "all":
             comments = [c for c in comments if c.get("brand_key") == brand_filter]
-            
+
         return jsonify({
             "success": True,
             "total_unreplied": len(comments),
@@ -55088,6 +54989,43 @@ def get_youtube_unreplied_comments():
         })
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/youtube_open_all_rep_adspower", methods=["POST"])
+def youtube_open_all_rep_adspower():
+    """Mở toàn bộ video YouTube chưa trả lời trong đúng profile AdsPower của từng kênh (hỗ trợ Mac hoặc Windows)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        target = str(data.get("target") or "mac").lower().strip()
+        items = data.get("items")
+        if not items:
+            cache_file = os.path.join(POST_DIR, "config", "youtube_unreplied_comments_cache.json")
+            if os.path.exists(cache_file):
+                with open(cache_file, "r", encoding="utf-8") as f:
+                    cached = json.load(f)
+                items = [
+                    {
+                        "brand_key": c.get("brand_key"),
+                        "brand_name": c.get("brand_name"),
+                        "channel_id": c.get("channel_id"),
+                        "comment_id": c.get("comment_id"),
+                        "video_id": c.get("video_id"),
+                        "url": c.get("video_url") or (f"https://www.youtube.com/watch?v={c.get('video_id', '')}&lc={c.get('comment_id', '')}"),
+                    }
+                    for c in (cached.get("comments") or [])
+                ]
+
+        if not items:
+            return jsonify({"success": False, "message": "Không có bình luận YouTube nào chưa phản hồi để mở."})
+
+        from remote_bridge import open_adspower_urls_by_profile, open_adspower_urls_on_windows
+        if target == "windows" and sys.platform != "win32":
+            res = open_adspower_urls_on_windows(items)
+        else:
+            res = open_adspower_urls_by_profile(items)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi mở AdsPower: {str(e)}"}), 500
 
 @app.route("/api/analytics/refresh-cache", methods=["POST"])
 
@@ -62421,37 +62359,7 @@ def get_brand_files():
 
 
                 if d.lower() not in ["node_modules", ".git", ".venv", "__pycache__"] 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                 and "douyin" not in d.lower()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                 and not (skip_early_batches and re.search(r'(?:đợt|dot)[\s_-]*0*([123])(?!\d)', d, re.IGNORECASE))
 
 
@@ -62590,19 +62498,11 @@ def get_brand_files():
 
                 fp = os.path.join(root, f)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+                try:
+                    if os.path.getsize(fp) < 10240:
+                        continue
+                except Exception:
+                    continue
 
                 # Lọc bỏ nếu đường dẫn thuộc đợt 1, đợt 2, đợt 3
 
@@ -63641,6 +63541,104 @@ def get_brand_files():
 
 
                         pass
+
+        # Gắn danh sách nền tảng đã đăng thành công cho từng video (từ tasks + upload_tasks_history.json + zalo_posted_history.json)
+        try:
+            def _norm_vid_stem(raw_name: str) -> str:
+                base = os.path.basename(str(raw_name or "").replace("\\", "/")).strip().lower()
+                stem = os.path.splitext(base)[0]
+                for sfx in ("_goc", "_zalo"):
+                    if stem.endswith(sfx):
+                        stem = stem[:-len(sfx)]
+                return stem.strip()
+
+            def _is_generic_dir(dname: str) -> bool:
+                dl = dname.strip().lower()
+                return (not dl) or dl.startswith("đợt ") or dl.startswith("dot ") or dl in (
+                    "video chưa đăng", "video đã đăng", "video_việt_hóa", "video_douyin", "downloads", "video_viet_hoa"
+                )
+
+            plats_by_key = {}
+            def _add_plats(keys_list, plist):
+                for k in keys_list:
+                    if not k:
+                        continue
+                    s = plats_by_key.setdefault(k, set())
+                    for p in plist:
+                        pn = str(p or "").strip().lower()
+                        if pn == "zalovideo":
+                            pn = "zalo"
+                        if pn:
+                            s.add(pn)
+
+            hist_items = []
+            try:
+                hist_file = os.path.join(BASE_DIR, "POST", "config", "upload_tasks_history.json")
+                if os.path.exists(hist_file):
+                    with open(hist_file, "r", encoding="utf-8") as hf:
+                        hraw = json.load(hf)
+                    hist_items.extend(hraw.values() if isinstance(hraw, dict) else (hraw if isinstance(hraw, list) else []))
+            except Exception:
+                pass
+            try:
+                if isinstance(tasks, dict):
+                    hist_items.extend(list(tasks.values()))
+            except Exception:
+                pass
+
+            for t in hist_items:
+                if not isinstance(t, dict) or t.get("brand_key") != brand_key:
+                    continue
+                succ_p = t.get("successful_platforms") or []
+                if not succ_p:
+                    continue
+                t_keys = []
+                vp = str(t.get("video_path") or "").replace("\\", "/").strip()
+                vn = str(t.get("video_name") or "").strip()
+                if vp:
+                    t_keys.append("stem:" + _norm_vid_stem(vp))
+                    pdir = os.path.basename(os.path.dirname(vp)).strip().lower()
+                    if not _is_generic_dir(pdir):
+                        t_keys.append("dir:" + pdir)
+                if vn:
+                    t_keys.append("stem:" + _norm_vid_stem(vn))
+                _add_plats(t_keys, succ_p)
+
+            try:
+                zalo_hist_file = os.path.join(BASE_DIR, "POST", "config", "zalo_posted_history.json")
+                if os.path.exists(zalo_hist_file):
+                    with open(zalo_hist_file, "r", encoding="utf-8") as zf:
+                        zraw = json.load(zf)
+                    prefix = f"{brand_key}_"
+                    if isinstance(zraw, dict):
+                        for zk in zraw.keys():
+                            if str(zk).startswith(prefix):
+                                vstem = _norm_vid_stem(str(zk)[len(prefix):])
+                                if vstem:
+                                    _add_plats(["stem:" + vstem], ["zalo"])
+            except Exception:
+                pass
+
+            plat_order = ["youtube", "facebook", "threads", "instagram", "tiktok", "zalo"]
+            for vf in video_files:
+                cand_keys = []
+                if vf.get("name"):
+                    cand_keys.append("stem:" + _norm_vid_stem(vf["name"]))
+                if vf.get("douyin_name"):
+                    cand_keys.append("stem:" + _norm_vid_stem(vf["douyin_name"]))
+                if vf.get("base_key"):
+                    cand_keys.append("stem:" + str(vf["base_key"]).strip().lower())
+                vdir_name = os.path.basename(str(vf.get("dir_path") or "").replace("\\", "/")).strip().lower()
+                if not _is_generic_dir(vdir_name):
+                    cand_keys.append("dir:" + vdir_name)
+                found = set()
+                for ck in cand_keys:
+                    if ck in plats_by_key:
+                        found.update(plats_by_key[ck])
+                ordered = [p for p in plat_order if p in found] + sorted([p for p in found if p not in plat_order])
+                vf["posted_platforms"] = ordered
+        except Exception as _e_pp:
+            print(f"⚠️ Lỗi gắn posted_platforms: {_e_pp}")
 
 
 
@@ -65113,6 +65111,31 @@ def get_brand_files():
 
 
     history_uploaded_paths = set()
+    history_posted_ts = {}
+
+    def _record_history_upload(t_item):
+        vp_raw = t_item.get("video_path") or ""
+        vp_norm = vp_raw.replace("\\", "/").lower().strip()
+        if not vp_norm:
+            return
+        history_uploaded_paths.add(vp_norm)
+        ts_val = 0.0
+        c_date = str(t_item.get("created_date") or "").strip()
+        c_time = str(t_item.get("created_at") or "").strip()
+        if c_date:
+            dt_str = f"{c_date} {c_time}" if c_time else c_date
+            for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y"):
+                try:
+                    ts_val = datetime.strptime(dt_str, fmt).timestamp()
+                    break
+                except Exception:
+                    continue
+        if ts_val > 0:
+            if ts_val > history_posted_ts.get(vp_norm, 0.0):
+                history_posted_ts[vp_norm] = ts_val
+            bname = os.path.basename(vp_norm)
+            if bname and ts_val > history_posted_ts.get(bname, 0.0):
+                history_posted_ts[bname] = ts_val
 
 
 
@@ -65177,22 +65200,7 @@ def get_brand_files():
 
 
             if st in ["COMPLETED", "RUNNING", "SCHEDULED", "QUEUED"]:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                history_uploaded_paths.add(t_item.get("video_path").replace("\\", "/").lower().strip())
+                _record_history_upload(t_item)
 
 
 
@@ -65337,22 +65345,7 @@ def get_brand_files():
 
 
                         if st in ["COMPLETED", "RUNNING", "SCHEDULED", "QUEUED"]:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                            history_uploaded_paths.add(t_item.get("video_path").replace("\\", "/").lower().strip())
+                            _record_history_upload(t_item)
 
 
 
@@ -66070,31 +66063,22 @@ def get_brand_files():
         if not m_num:
             m_num = re.search(r'(?:/|\\|^)(\d{1,4})(?:/|\\|\.mp4|\.mov|_|\s)', vf.get("display_name", ""))
         vf["ep_num"] = int(m_num.group(1)) if m_num else 0
+        vf["is_post_later"] = ("đăng sau" in s_all or "dang sau" in s_all)
 
-        # Tính posted_timestamp: thời gian đăng/sửa đổi gần nhất của video đã đăng
-        dir_p = vf.get("dir_path")
+        # Tính posted_timestamp: ưu tiên thời gian đăng thực tế trong history, fallback sang file_mtime (không dùng dir_mtime tránh bị lệch khi thao tác folder)
+        vf_norm_key = vf.get("full_path", "").replace("\\", "/").lower().strip()
+        vf_bname_key = os.path.basename(vf_norm_key)
+        hist_ts = history_posted_ts.get(vf_norm_key) or history_posted_ts.get(vf_bname_key) or 0.0
         file_mtime = vf.get("mtime", 0)
-        max_mt = file_mtime
-        if dir_p and os.path.exists(dir_p):
-            dir_name_lower = os.path.basename(dir_p.rstrip("\\/")).lower()
-            # Nếu là folder con riêng của video (không phải root 'video đã đăng'):
-            if dir_name_lower not in ["video đã đăng", "video da dang", "video chưa đăng", "video chua dang"]:
-                try:
-                    max_mt = max(max_mt, os.path.getmtime(dir_p))
-                    for fname in os.listdir(dir_p):
-                        sub_fp = os.path.join(dir_p, fname)
-                        if os.path.isfile(sub_fp):
-                            max_mt = max(max_mt, os.path.getmtime(sub_fp))
-                except Exception:
-                    pass
-        vf["posted_timestamp"] = max_mt
+        vf["posted_timestamp"] = hist_ts if hist_ts > 0 else file_mtime
 
     unposted_videos = [v for v in video_files if not v["is_uploaded"]]
     posted_videos = [v for v in video_files if v["is_uploaded"]]
 
-    # Video CHƯA ĐĂNG: ĐỢT TĂNG DẦN (đợt 1 -> đợt 2 -> đợt 3...), trong cùng đợt thì tập nhỏ lên trước để đăng tuần tự
-    # Video có số đợt hợp lệ (>0) được xếp trước (1, 2, 3...), video không xác định được đợt (0) xếp sau cùng
+    # Video CHƯA ĐĂNG: Ưu tiên video chưa đăng bình thường trước, sau đó mới đến 'video đăng sau'.
+    # Trong mỗi nhóm: ĐỢT TĂNG DẦN (đợt 1 -> đợt 2 -> đợt 3...), cùng đợt thì tập nhỏ lên trước
     unposted_videos.sort(key=lambda x: (
+        1 if x.get("is_post_later") else 0,
         x.get("batch_num", 0) if x.get("batch_num", 0) > 0 else 999999,
         x.get("ep_num", 999),
         x.get("display_name", "")
@@ -69787,6 +69771,7 @@ def set_channel_platforms():
 
 PLATFORM_UPLOAD_MODES_FILE = os.path.join(BASE_DIR, "platform_upload_modes.json")
 THREADS_UPLOAD_MODE_FILE = os.path.join(BASE_DIR, "threads_upload_mode.json")
+CHANNEL_PLATFORM_MODES_FILE = os.path.join(BASE_DIR, "channel_platform_modes.json")
 
 DEFAULT_PLATFORM_MODES = {
     "facebook": "api",
@@ -69815,6 +69800,67 @@ def load_platform_upload_modes():
             pass
     return modes
 
+ALL_MODE_PLATFORMS = ["facebook", "instagram", "youtube", "threads", "tiktok", "zalo"]
+ZALO_NATIVE_DEFAULT_CHANNELS = {"review_that_viec_that", "noi_that_dung_that", "dung_roi_moi_noi"}
+
+def _normalize_platform_mode_value(plat: str, raw_mode: str) -> str:
+    m = str(raw_mode or "").lower().strip()
+    if m == "adspower":
+        return "adspower"
+    if m in ("native", "local", "mac", "default"):
+        return "native"
+    if plat in ("tiktok", "zalo") and m != "adspower":
+        return "native" if m else ("adspower" if plat == "tiktok" else "native")
+    return "api"
+
+def load_channel_platform_modes():
+    ch_modes = {p: {} for p in ALL_MODE_PLATFORMS}
+    if os.path.exists(CHANNEL_PLATFORM_MODES_FILE):
+        try:
+            with open(CHANNEL_PLATFORM_MODES_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    for p in ALL_MODE_PLATFORMS:
+                        if isinstance(data.get(p), dict):
+                            for bk, m in data[p].items():
+                                ch_modes[p][str(bk).strip()] = _normalize_platform_mode_value(p, m)
+        except Exception:
+            pass
+    return ch_modes
+
+def save_channel_platform_modes(ch_modes_update: dict):
+    try:
+        current = load_channel_platform_modes()
+        for p in ALL_MODE_PLATFORMS:
+            if isinstance(ch_modes_update.get(p), dict):
+                for bk, m in ch_modes_update[p].items():
+                    current[p][str(bk).strip()] = _normalize_platform_mode_value(p, m)
+        with open(CHANNEL_PLATFORM_MODES_FILE, "w", encoding="utf-8") as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"⚠️ Lỗi lưu channel_platform_modes: {e}")
+
+def get_effective_upload_modes_for_brand(brand_key=None, explicit_modes=None):
+    global_modes = load_platform_upload_modes()
+    ch_modes = load_channel_platform_modes() if brand_key else {}
+    bk = str(brand_key).strip() if brand_key else ""
+    result = {}
+    for p in ALL_MODE_PLATFORMS:
+        m = None
+        if isinstance(explicit_modes, dict) and explicit_modes.get(p):
+            m = explicit_modes.get(p)
+        elif bk and isinstance(ch_modes.get(p), dict) and ch_modes[p].get(bk):
+            m = ch_modes[p][bk]
+        else:
+            if p == "tiktok":
+                m = "adspower"
+            elif p == "zalo":
+                m = "native" if bk.lower() in ZALO_NATIVE_DEFAULT_CHANNELS else "adspower"
+            else:
+                m = global_modes.get(p, DEFAULT_PLATFORM_MODES.get(p, "api"))
+        result[p] = _normalize_platform_mode_value(p, m)
+    return result
+
 def save_platform_upload_modes(modes: dict):
     try:
         current = load_platform_upload_modes()
@@ -69842,19 +69888,20 @@ def save_threads_upload_mode(mode):
 
 @app.route("/api/platform_upload_modes", methods=["GET"])
 def api_get_platform_upload_modes():
-    """Lấy cấu hình chế độ đăng cho cả 4 nền tảng (facebook, instagram, youtube, threads)."""
-    return jsonify({"success": True, "modes": load_platform_upload_modes()})
+    """Lấy cấu hình chế độ đăng cho cả 4 nền tảng (toàn cục + từng kênh)."""
+    return jsonify({
+        "success": True,
+        "modes": load_platform_upload_modes(),
+        "channels": load_channel_platform_modes()
+    })
 
 @app.route("/api/platform_upload_modes", methods=["POST"])
 def api_set_platform_upload_modes():
-    """Lưu cấu hình chế độ đăng cho các nền tảng (facebook, instagram, youtube, threads)."""
+    """Lưu cấu hình chế độ đăng cho các nền tảng (toàn cục hoặc từng kênh)."""
     req = request.get_json(silent=True) or {}
     modes = req.get("modes") or {}
     if not isinstance(modes, dict):
-        plat = req.get("platform")
-        mode = req.get("mode")
-        if plat and mode:
-            modes = {plat: mode}
+        modes = {}
     cleaned = {}
     for p, m in modes.items():
         p_clean = str(p).lower().strip()
@@ -69863,7 +69910,29 @@ def api_set_platform_upload_modes():
             cleaned[p_clean] = "adspower" if m_clean == "adspower" else "api"
     if cleaned:
         save_platform_upload_modes(cleaned)
-    return jsonify({"success": True, "modes": load_platform_upload_modes()})
+
+    ch_update = {}
+    single_bk = str(req.get("brand_key") or "").strip()
+    single_plat = str(req.get("platform") or "").lower().strip()
+    single_mode = str(req.get("mode") or "").lower().strip()
+    if single_bk and single_plat in ALL_MODE_PLATFORMS and single_mode:
+        ch_update[single_plat] = {single_bk: _normalize_platform_mode_value(single_plat, single_mode)}
+    elif isinstance(req.get("channels"), dict):
+        raw_ch = req.get("channels")
+        if single_plat in ALL_MODE_PLATFORMS:
+            ch_update[single_plat] = raw_ch
+        else:
+            for p_k in ALL_MODE_PLATFORMS:
+                if isinstance(raw_ch.get(p_k), dict):
+                    ch_update[p_k] = raw_ch[p_k]
+    if ch_update:
+        save_channel_platform_modes(ch_update)
+
+    return jsonify({
+        "success": True,
+        "modes": load_platform_upload_modes(),
+        "channels": load_channel_platform_modes()
+    })
 
 @app.route("/api/threads_upload_mode", methods=["GET"])
 def get_threads_upload_mode():
@@ -81230,438 +81299,173 @@ def get_optimized_flop_videos_list():
 
 
 
+_FLOP_SETTINGS_DEFAULTS = {
+    "enabled": True,
+    "view_threshold": 200,
+    "min_age_hours": 24,
+    "max_age_hours": 96,
+    "cooldown_hours": 24,
+    "max_optimizations": 3,
+    "batch_size_per_run": 20,
+    "cache_max_age_hours": 3,
+    "scan_limit_per_channel": 25,
+    "min_views_rehook_hint": 20,
+    "auto_schedule_enabled": True,
+    "schedule_hours": ["09:00", "21:00"],
+    "platforms": ["youtube", "facebook"],
+    "ai_models": ["gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-flash-latest"],
+}
+
+
+def _load_flop_settings_dict():
+    """Đọc POST/config/flop_settings.json kèm giá trị mặc định an toàn."""
+    settings_file = os.path.join(POST_DIR, "config", "flop_settings.json")
+    merged = dict(_FLOP_SETTINGS_DEFAULTS)
+    if os.path.exists(settings_file):
+        try:
+            with open(settings_file, "r", encoding="utf-8") as sf:
+                raw = json.load(sf) or {}
+                if isinstance(raw, dict):
+                    merged.update(raw)
+        except Exception:
+            pass
+    return merged, settings_file
+
+
+def _load_auto_flop_state_dict():
+    """Đọc trạng thái chạy gần nhất của tiến trình cứu flop."""
+    state_file = os.path.join(POST_DIR, "config", "auto_flop_state.json")
+    if os.path.exists(state_file):
+        try:
+            with open(state_file, "r", encoding="utf-8") as sf:
+                return json.load(sf) or {}
+        except Exception:
+            pass
+    return {}
+
+
+def _is_auto_flop_running():
+    with _AUTO_FLOP_PROC_LOCK:
+        return _AUTO_FLOP_PROC is not None and _AUTO_FLOP_PROC.poll() is None
+
+
 @app.route("/api/analytics/auto_flop_log", methods=["GET"])
-
-
-
-
-
-
-
 def get_auto_flop_log():
-
-
-
-
-
-
-
     """Lấy log và trạng thái gần nhất của tiến trình tự động cứu flop."""
-
-
-
-
-
-
-
     try:
-
-
-
-
-
-
-
         log_file = os.path.join(AFFILIATE_ROOT, "post1", "logs", "auto_flop_rescue.log")
-
-
-
-
-
-
-
+        if not os.path.exists(log_file):
+            log_file = os.path.join(BASE_DIR, "logs", "auto_flop_rescue.log")
         recent_logs = []
-
-
-
-
-
-
-
         if os.path.exists(log_file):
-
-
-
-
-
-
-
             with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
-
-
-
-
-
-
-
                 lines = f.readlines()
-
-
-
-
-
-
-
                 recent_logs = [l.strip() for l in lines[-60:] if l.strip()]
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         opt_cache = _load_optimized_videos()
-
-
-
-
-
-
-
-        settings_file = os.path.join(POST_DIR, "config", "flop_settings.json")
-
-
-
-
-
-
-
-        settings = {}
-
-
-
-
-
-
-
-        if os.path.exists(settings_file):
-
-
-
-
-
-
-
-            try:
-
-
-
-
-
-
-
-                with open(settings_file, "r", encoding="utf-8") as sf:
-
-
-
-
-
-
-
-                    settings = json.load(sf)
-
-
-
-
-
-
-
-            except Exception:
-
-
-
-
-
-
-
-                pass
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        settings, _ = _load_flop_settings_dict()
+        state = _load_auto_flop_state_dict()
         return jsonify({
-
-
-
-
-
-
-
             "success": True,
-
-
-
-
-
-
-
             "logs": recent_logs,
-
-
-
-
-
-
-
             "total_optimized_records": len(opt_cache),
-
-
-
-
-
-
-
-            "settings": settings
-
-
-
-
-
-
-
+            "settings": settings,
+            "state": state,
+            "running": _is_auto_flop_running(),
+            "host_os": "windows" if sys.platform == "win32" else "mac"
         })
-
-
-
-
-
-
-
     except Exception as e:
-
-
-
-
-
-
-
         return jsonify({"success": False, "message": str(e)}), 500
 
 
+@app.route("/api/analytics/flop_settings", methods=["GET", "POST"])
+def analytics_flop_settings():
+    """Đọc hoặc bật/tắt cấu hình Tự động Cứu Video Flop (hỗ trợ cả Mac và Windows)."""
+    try:
+        settings, settings_file = _load_flop_settings_dict()
+        if request.method == "GET":
+            return jsonify({
+                "success": True,
+                "settings": settings,
+                "state": _load_auto_flop_state_dict(),
+                "running": _is_auto_flop_running(),
+                "host_os": "windows" if sys.platform == "win32" else "mac"
+            })
+
+        data = request.get_json(silent=True) or {}
+        if "enabled" in data:
+            is_enabled = bool(data["enabled"])
+            settings["enabled"] = is_enabled
+            if "auto_schedule_enabled" not in data:
+                settings["auto_schedule_enabled"] = is_enabled
+        if "auto_schedule_enabled" in data:
+            settings["auto_schedule_enabled"] = bool(data["auto_schedule_enabled"])
+        for int_key in ("view_threshold", "batch_size_per_run", "cache_max_age_hours", "min_views_rehook_hint"):
+            if int_key in data:
+                try:
+                    settings[int_key] = max(1, int(data[int_key]))
+                except Exception:
+                    pass
+        if isinstance(data.get("schedule_hours"), list) and data["schedule_hours"]:
+            settings["schedule_hours"] = [str(s).strip() for s in data["schedule_hours"] if str(s).strip()]
+
+        os.makedirs(os.path.dirname(settings_file), exist_ok=True)
+        safe_json_write(settings_file, settings)
+        status_txt = "BẬT" if settings.get("enabled", True) else "TẮT"
+        host_label = "Windows" if sys.platform == "win32" else "Mac"
+        return jsonify({
+            "success": True,
+            "settings": settings,
+            "state": _load_auto_flop_state_dict(),
+            "running": _is_auto_flop_running(),
+            "host_os": "windows" if sys.platform == "win32" else "mac",
+            "message": f"Đã {status_txt} Tự động Cứu Video Flop riêng trên máy {host_label}!"
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
 
 
+_AUTO_FLOP_PROC = None
+_AUTO_FLOP_PROC_LOCK = threading.Lock()
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+def _trigger_auto_flop_subprocess(force: bool = False):
+    """Khởi chạy auto_rescue_flop.py ngầm, đảm bảo không chạy trùng tiến trình."""
+    global _AUTO_FLOP_PROC
+    import subprocess
+    script_path = os.path.join(BASE_DIR, "auto_rescue_flop.py")
+    if not os.path.exists(script_path):
+        script_path = os.path.join(AFFILIATE_ROOT, "auto_rescue_flop.py")
+    if not os.path.exists(script_path):
+        return False, "missing", f"Không tìm thấy script auto_rescue_flop.py tại {BASE_DIR} hoặc {AFFILIATE_ROOT}"
+    with _AUTO_FLOP_PROC_LOCK:
+        if _AUTO_FLOP_PROC is not None and _AUTO_FLOP_PROC.poll() is None:
+            return True, "already_running", "Tiến trình tự động cứu flop đang chạy ngầm!"
+        win_py = os.path.join(AFFILIATE_ROOT, "python311", "python.exe")
+        py_exe = win_py if (sys.platform == "win32" and os.path.exists(win_py)) else (sys.executable or "python3")
+        cmd = [py_exe, "-u", script_path]
+        if force:
+            cmd.append("--force")
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        _AUTO_FLOP_PROC = subprocess.Popen(cmd, cwd=BASE_DIR, creationflags=creationflags)
+        return True, "started", "Đã kích hoạt tiến trình tự động cứu flop thành công! Tiến trình đang chạy ngầm và ghi log."
 
 
 @app.route("/api/analytics/run_auto_flop_now", methods=["POST"])
-
-
-
-
-
-
-
 def run_auto_flop_now_endpoint():
-
-
-
-
-
-
-
     """Kích hoạt tiến trình tự động cứu flop ngay lập tức (hỗ trợ cả Windows và macOS)."""
-
-
-
-
-
-
-
     try:
-
-
-
-
-
-
-
-        import subprocess
-
-
-
-
-
-
-
-        # Tìm auto_rescue_flop.py ở BASE_DIR hoặc AFFILIATE_ROOT
-
-
-
-
-
-
-
-        script_path = os.path.join(BASE_DIR, "auto_rescue_flop.py")
-
-
-
-
-
-
-
-        if not os.path.exists(script_path):
-
-
-
-
-
-
-
-            script_path = os.path.join(AFFILIATE_ROOT, "auto_rescue_flop.py")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        if not os.path.exists(script_path):
-
-
-
-
-
-
-
-            return jsonify({
-
-
-
-
-
-
-
-                "success": False,
-
-
-
-
-
-
-
-                "message": f"Không tìm thấy script auto_rescue_flop.py tại {BASE_DIR} hoặc {AFFILIATE_ROOT}"
-
-
-
-
-
-
-
-            }), 404
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        py_exe = sys.executable or "python3"
-
-
-
-
-
-
-
-        subprocess.Popen([py_exe, script_path], cwd=BASE_DIR)
-
-
-
-
-
-
-
+        data = request.get_json(silent=True) or {}
+        force = bool(data.get("force", True))
+        ok, state, msg = _trigger_auto_flop_subprocess(force=force)
+        if not ok:
+            return jsonify({"success": False, "message": msg}), 404
         return jsonify({
-
-
-
-
-
-
-
             "success": True,
-
-
-
-
-
-
-
-            "message": "Đã kích hoạt tiến trình tự động cứu flop thành công! Tiến trình đang chạy ngầm và ghi log."
-
-
-
-
-
-
-
+            "already_running": (state == "already_running"),
+            "message": msg
         })
-
-
-
-
-
-
-
     except Exception as e:
-
-
-
-
-
-
-
         return jsonify({"success": False, "message": f"Lỗi kích hoạt cứu flop: {str(e)}"}), 500
 
 
@@ -98377,6 +98181,55 @@ def start_background_queue_scheduler():
 start_background_queue_scheduler()
 
 
+def start_background_flop_scheduler():
+    """Luồng chạy định kỳ Cứu Flop theo khung giờ trong flop_settings.json (mặc định 09:00 & 21:00)."""
+    def _flop_loop():
+        time.sleep(15)
+        settings_path = os.path.join(POST_DIR, "config", "flop_settings.json")
+        state_path = os.path.join(POST_DIR, "config", "auto_flop_state.json")
+        while True:
+            try:
+                cfg = {}
+                if os.path.exists(settings_path):
+                    with open(settings_path, "r", encoding="utf-8") as f:
+                        cfg = json.load(f) or {}
+                if cfg.get("enabled", True) and cfg.get("auto_schedule_enabled", True):
+                    hours = cfg.get("schedule_hours") or ["09:00", "21:00"]
+                    now_dt = datetime.now()
+                    today_str = now_dt.strftime("%Y-%m-%d")
+                    state = {}
+                    if os.path.exists(state_path):
+                        try:
+                            with open(state_path, "r", encoding="utf-8") as sf:
+                                state = json.load(sf) or {}
+                        except Exception:
+                            state = {}
+                    last_slot = str(state.get("last_schedule_slot") or "")
+                    for slot in hours:
+                        try:
+                            hh, mm = [int(x) for x in str(slot).strip().split(":")[:2]]
+                            slot_dt = now_dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+                            diff_sec = (now_dt - slot_dt).total_seconds()
+                            slot_key = f"{today_str} {hh:02d}:{mm:02d}"
+                            if 0 <= diff_sec <= 1800 and last_slot != slot_key:
+                                state["last_schedule_slot"] = slot_key
+                                safe_json_write(state_path, state)
+                                ok, st, msg = _trigger_auto_flop_subprocess()
+                                print(f"🎯 [Flop Scheduler] Kích hoạt khung giờ {slot_key}: ok={ok} ({st}) - {msg}", flush=True)
+                                break
+                        except Exception:
+                            continue
+            except Exception as _e_fl:
+                print(f"⚠️ [Flop Scheduler] Lỗi vòng lặp: {_e_fl}")
+            time.sleep(60)
+
+    t_fl = threading.Thread(target=_flop_loop, daemon=True)
+    t_fl.start()
+
+
+start_background_flop_scheduler()
+
+
 
 
 
@@ -99069,7 +98922,7 @@ def get_channel_published_videos(brand_folder, limit=25):
     Quet danh sach cac video da dang gan day nhat cua kenh cung toan bo link goc va link affiliate Shopee.
     """
     import os, glob, csv, json, urllib.parse, re, datetime
-    ch_path = os.path.join(r"C:\Affiliate", brand_folder)
+    ch_path = brand_folder if os.path.isabs(str(brand_folder)) else os.path.join(AFFILIATE_ROOT, brand_folder)
     if not os.path.exists(ch_path):
         return []
 
@@ -99261,6 +99114,375 @@ def api_channel_published_videos():
             "count": len(videos),
             "videos": videos
         })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+_DOUYIN_DUP_CACHE_LOCK = threading.Lock()
+
+
+def _extract_douyin_mp4_fingerprint(abs_path: str, size: int) -> dict:
+    """Đọc nhanh 1MB đầu + 1MB cuối của file MP4 để rút trích vid Douyin và chữ ký MD5."""
+    import hashlib
+    h = hashlib.md5()
+    h.update(str(size).encode("ascii"))
+    head = b""
+    tail = b""
+    chunk_sz = 1024 * 1024
+    with open(abs_path, "rb") as f:
+        head = f.read(chunk_sz)
+        h.update(head)
+        if size > chunk_sz:
+            f.seek(max(0, size - chunk_sz))
+            tail = f.read(chunk_sz)
+            h.update(tail)
+        else:
+            tail = head
+    blob = (head + b"\n" + tail).decode("latin1", errors="ignore")
+    mv = re.search(r"vid:(v[0-9a-zA-Z_]+)", blob) or re.search(r"\b(v[0-3][0-9a-zA-Z_]{24,36})\b", blob)
+    return {
+        "vid": mv.group(1) if mv else "",
+        "fast_sig": h.hexdigest(),
+    }
+
+
+def _normalize_douyin_title_keys(filename: str) -> list:
+    """Rút trích khóa tiêu đề chuẩn hóa từ tên file Video_douyin (bỏ ngày/đợt/tên tác giả)."""
+    name = re.sub(r"\.mp4$", "", filename or "", flags=re.IGNORECASE).strip()
+    name = re.sub(r"^\d{8}_\d+_", "", name)
+    name = re.sub(r"^\d+_", "", name)
+    if re.match(r"^\d+$", name.strip()):
+        return []
+    candidates = [name]
+    m_auth = re.match(r"^[^：:]{1,25}[：:](.+)$", name)
+    if m_auth and m_auth.group(1):
+        candidates.append(m_auth.group(1))
+    blocked = {"rednotedownloadercomvideo", "khongcotieude"}
+    out = []
+    for c in candidates:
+        for raw_c in (c, re.sub(r"#[^\s#]+", "", c)):
+            norm = re.sub(r"[\s\\/:*?\"<>|\r\n\[\]()【】《》「」『』.,!?;:'\"~`@#$%^&+=_\-—…·•！？：；，。、～]+", "", raw_c.lower())
+            has_cjk = bool(re.search(r"[\u4e00-\u9fff\u3400-\u4dbf]", norm))
+            min_len = 8 if has_cjk else 18
+            if len(norm) >= min_len:
+                k = norm[:40]
+                if k not in blocked and k not in out:
+                    out.append(k)
+    return out
+
+
+def _batch_sort_key(batch_name: str):
+    m = re.search(r"(\d+)", batch_name or "")
+    return (0, int(m.group(1)), batch_name) if m else (1, 999999, batch_name or "")
+
+
+def _is_safe_douyin_video_path(abs_path: str) -> bool:
+    """Đảm bảo đường dẫn .mp4 nằm bên trong thư mục Video_douyin của AFFILIATE_ROOT."""
+    root_real = os.path.realpath(AFFILIATE_ROOT)
+    target_real = os.path.realpath(abs_path)
+    if not (target_real == root_real or target_real.startswith(root_real + os.sep)):
+        return False
+    if not target_real.lower().endswith(".mp4"):
+        return False
+    rel_parts = os.path.relpath(target_real, root_real).split(os.sep)
+    return "Video_douyin" in rel_parts
+
+
+def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all", force_refresh: bool = False) -> dict:
+    """Quét và nhóm các video Douyin trùng nhau (theo fast MD5, vid: Douyin, và tiêu đề chuẩn hóa)."""
+    from collections import defaultdict
+    cache_file = os.path.join(POST_DIR, "config", "douyin_dedup_cache.json")
+    cache_entries = {}
+    if not force_refresh and os.path.exists(cache_file):
+        try:
+            with open(cache_file, "r", encoding="utf-8") as cf:
+                cache_entries = (json.load(cf) or {}).get("entries", {})
+        except Exception:
+            cache_entries = {}
+
+    # Thu thập danh sách thư mục kênh thực sự trên đĩa (tránh trùng chữ hoa/thường trên APFS macOS)
+    channel_names = []
+    seen_ch_keys = set()
+    seen_ch_inodes = set()
+
+    def _add_channel_dir(raw_name):
+        cn = (raw_name or "").strip()
+        if not cn:
+            return
+        vd_cand = os.path.join(AFFILIATE_ROOT, cn, "Video_douyin")
+        if not os.path.isdir(vd_cand):
+            return
+        try:
+            st_dir = os.stat(vd_cand)
+            ino_key = (st_dir.st_dev, st_dir.st_ino)
+        except OSError:
+            ino_key = None
+        low_key = os.path.normcase(os.path.realpath(vd_cand))
+        if (ino_key and ino_key in seen_ch_inodes) or (low_key in seen_ch_keys):
+            return
+        if ino_key:
+            seen_ch_inodes.add(ino_key)
+        seen_ch_keys.add(low_key)
+        channel_names.append(os.path.basename(os.path.dirname(os.path.realpath(vd_cand))))
+
+    try:
+        for entry in sorted(os.listdir(AFFILIATE_ROOT)):
+            if not entry.startswith("_"):
+                _add_channel_dir(entry)
+    except Exception:
+        pass
+    try:
+        brands = load_brands() or {}
+        for _, b_cfg in brands.items():
+            if isinstance(b_cfg, dict):
+                _add_channel_dir(b_cfg.get("folder") or b_cfg.get("name") or "")
+    except Exception:
+        pass
+
+    ch_filter_clean = (channel_filter or "").strip()
+    if ch_filter_clean.upper() == "ALL":
+        ch_filter_clean = ""
+
+    records = []
+    seen_file_inodes = set()
+    new_cache = dict(cache_entries)
+    cache_dirty = False
+
+    for ch in channel_names:
+        vd_root = os.path.join(AFFILIATE_ROOT, ch, "Video_douyin")
+        for root, _, files in os.walk(vd_root):
+            for fn in files:
+                if not fn.lower().endswith(".mp4") or fn.startswith("._"):
+                    continue
+                abs_p = os.path.join(root, fn)
+                try:
+                    st = os.stat(abs_p)
+                except OSError:
+                    continue
+                if st.st_size < 50 * 1024:
+                    continue
+                f_ino = (st.st_dev, st.st_ino)
+                if f_ino in seen_file_inodes:
+                    continue
+                seen_file_inodes.add(f_ino)
+                rel_p = os.path.relpath(abs_p, AFFILIATE_ROOT).replace("\\", "/")
+                cached = cache_entries.get(rel_p)
+                if not force_refresh and cached and cached.get("size") == st.st_size and cached.get("mtime") == st.st_mtime:
+                    vid = cached.get("vid", "")
+                    fast_sig = cached.get("fast_sig", "")
+                else:
+                    fp = _extract_douyin_mp4_fingerprint(abs_p, st.st_size)
+                    vid = fp["vid"]
+                    fast_sig = fp["fast_sig"]
+                    new_cache[rel_p] = {"size": st.st_size, "mtime": st.st_mtime, "vid": vid, "fast_sig": fast_sig}
+                    cache_dirty = True
+
+                rel_sub = os.path.relpath(root, vd_root)
+                batch_name = "(gốc)" if rel_sub == "." else rel_sub.replace("\\", "/")
+                records.append({
+                    "channel": ch,
+                    "batch": batch_name,
+                    "filename": fn,
+                    "rel_path": rel_p,
+                    "size_bytes": st.st_size,
+                    "size_mb": round(st.st_size / (1024 * 1024), 2),
+                    "mtime": st.st_mtime,
+                    "mtime_str": datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M"),
+                    "vid": vid,
+                    "fast_sig": fast_sig,
+                    "title_keys": _normalize_douyin_title_keys(fn),
+                })
+
+    if cache_dirty:
+        try:
+            with _DOUYIN_DUP_CACHE_LOCK:
+                safe_json_write(cache_file, {"updated_at": time.time(), "entries": new_cache}, indent=None)
+        except Exception:
+            pass
+
+    # Gom nhóm bằng Union-Find trên các khóa chắc chắn
+    n = len(records)
+    parent = list(range(n))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    by_sig = defaultdict(list)
+    by_vid = defaultdict(list)
+    by_title = defaultdict(list)
+    for idx, rec in enumerate(records):
+        if rec["fast_sig"]:
+            by_sig[(rec["size_bytes"], rec["fast_sig"])].append(idx)
+        if rec["vid"]:
+            by_vid[rec["vid"]].append(idx)
+        for tk in rec["title_keys"]:
+            by_title[tk].append(idx)
+
+    for grp in list(by_sig.values()) + list(by_vid.values()) + list(by_title.values()):
+        if len(grp) > 1:
+            base_idx = grp[0]
+            for other_idx in grp[1:]:
+                union(base_idx, other_idx)
+
+    comp = defaultdict(list)
+    for idx in range(n):
+        comp[find(idx)].append(idx)
+
+    clusters = []
+    redundant_files = 0
+    reclaimable_bytes = 0
+    intra_count = 0
+    cross_count = 0
+
+    for idxs in comp.values():
+        if len(idxs) < 2:
+            continue
+        items = [records[i] for i in idxs]
+        # Bỏ qua nếu toàn bộ file nằm trong CÙNG 1 thư mục đợt của CÙNG 1 kênh (không check trùng trong cùng folder đợt)
+        distinct_locs = {(it["channel"].lower(), it["batch"].lower()) for it in items}
+        if len(distinct_locs) < 2:
+            continue
+        if ch_filter_clean and not any(it["channel"].lower() == ch_filter_clean.lower() for it in items):
+            continue
+
+        distinct_channels = sorted({it["channel"] for it in items})
+        is_cross = len(distinct_channels) > 1
+        scope = "cross" if is_cross else "intra"
+        if scope_filter == "intra" and is_cross:
+            continue
+        if scope_filter == "cross" and not is_cross:
+            continue
+
+        reasons = []
+        sigs = {(it["size_bytes"], it["fast_sig"]) for it in items if it["fast_sig"]}
+        vids = {it["vid"] for it in items if it["vid"]}
+        if len(sigs) == 1 and sigs:
+            reasons.append("Trùng file 100% (MD5)")
+        if vids:
+            reasons.append("Trùng ID Douyin (vid)")
+        if not reasons:
+            reasons.append("Trùng tiêu đề")
+
+        items.sort(key=lambda x: (_batch_sort_key(x["batch"]), x["mtime"], x["filename"]))
+        formatted_items = []
+        cluster_reclaim = 0
+        for pos, it in enumerate(items):
+            if pos > 0:
+                cluster_reclaim += it["size_bytes"]
+            formatted_items.append({
+                "channel": it["channel"],
+                "batch": it["batch"],
+                "filename": it["filename"],
+                "rel_path": it["rel_path"],
+                "size_bytes": it["size_bytes"],
+                "size_mb": it["size_mb"],
+                "mtime_str": it["mtime_str"],
+                "vid": it["vid"],
+                "recommended_keep": (pos == 0),
+            })
+
+        if is_cross:
+            cross_count += 1
+        else:
+            intra_count += 1
+        redundant_files += len(items) - 1
+        reclaimable_bytes += cluster_reclaim
+        clusters.append({
+            "scope": scope,
+            "channels": distinct_channels,
+            "reasons": reasons,
+            "primary_title": items[0]["filename"],
+            "copy_count": len(items),
+            "reclaimable_mb": round(cluster_reclaim / (1024 * 1024), 2),
+            "items": formatted_items,
+        })
+
+    clusters.sort(key=lambda c: (0 if c["scope"] == "intra" else 1, -c["reclaimable_mb"], c["primary_title"]))
+    scanned_files_count = sum(1 for r in records if not ch_filter_clean or r["channel"].lower() == ch_filter_clean.lower())
+    return {
+        "success": True,
+        "channels": channel_names,
+        "summary": {
+            "total_channels": len(channel_names),
+            "total_files": scanned_files_count,
+            "total_clusters": len(clusters),
+            "intra_clusters": intra_count,
+            "cross_clusters": cross_count,
+            "redundant_files": redundant_files,
+            "reclaimable_mb": round(reclaimable_bytes / (1024 * 1024), 2),
+        },
+        "clusters": clusters,
+        "scanned_at": datetime.now().strftime("%H:%M:%S %d/%m/%Y"),
+    }
+
+
+@app.route("/api/douyin/duplicates", methods=["GET"])
+def api_douyin_duplicates():
+    try:
+        ch = request.args.get("channel", "")
+        scope = request.args.get("scope", "all")
+        refresh = request.args.get("refresh", "0") == "1"
+        res = _scan_douyin_duplicates(channel_filter=ch, scope_filter=scope, force_refresh=refresh)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e), "message": str(e)}), 500
+
+
+@app.route("/api/douyin/delete_duplicates", methods=["POST"])
+def api_douyin_delete_duplicates():
+    try:
+        data = request.get_json(silent=True) or {}
+        paths = data.get("paths") or []
+        if not isinstance(paths, list) or not paths:
+            return jsonify({"success": False, "message": "Chưa chọn file nào để xóa."}), 400
+
+        deleted = []
+        errors = []
+        freed_bytes = 0
+        for rel_p in paths:
+            rel_clean = str(rel_p or "").strip().lstrip("/\\")
+            abs_p = os.path.abspath(os.path.join(AFFILIATE_ROOT, rel_clean))
+            if not _is_safe_douyin_video_path(abs_p):
+                errors.append(f"Bỏ qua đường dẫn không hợp lệ: {rel_clean}")
+                continue
+            if not os.path.exists(abs_p):
+                continue
+            try:
+                sz = os.path.getsize(abs_p)
+                os.remove(abs_p)
+                freed_bytes += sz
+                deleted.append(rel_clean)
+            except Exception as e_del:
+                errors.append(f"Lỗi xóa {rel_clean}: {e_del}")
+
+        return jsonify({
+            "success": True,
+            "deleted_count": len(deleted),
+            "deleted": deleted,
+            "freed_mb": round(freed_bytes / (1024 * 1024), 2),
+            "errors": errors,
+            "message": f"Đã xóa {len(deleted)} video trùng, giải phóng {freed_bytes / (1024 * 1024):.1f} MB!"
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/douyin/preview_video", methods=["GET"])
+def api_douyin_preview_video():
+    try:
+        rel_p = (request.args.get("path") or "").strip().lstrip("/\\")
+        abs_p = os.path.abspath(os.path.join(AFFILIATE_ROOT, rel_p))
+        if not _is_safe_douyin_video_path(abs_p) or not os.path.exists(abs_p):
+            return jsonify({"success": False, "message": "Không tìm thấy video hợp lệ"}), 404
+        return send_file(abs_p, mimetype="video/mp4", conditional=True)
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
 

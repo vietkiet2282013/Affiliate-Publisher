@@ -8,6 +8,15 @@ import subprocess
 import requests
 from typing import Optional, Dict, Any, List, Callable
 
+try:
+    from hashtag_utils import sanitize_caption_hashtags
+except ImportError:
+    try:
+        from .hashtag_utils import sanitize_caption_hashtags
+    except ImportError:
+        def sanitize_caption_hashtags(text: str) -> str:
+            return text
+
 if sys.platform == "win32":
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -25,7 +34,10 @@ class ThreadsAPIUploader:
         self.last_error      = ""
 
     def _log(self, msg: str, log_cb: Optional[Callable[[str], None]] = None):
-        print(msg, flush=True)
+        try:
+            print(msg, flush=True)
+        except Exception:
+            pass
         if log_cb and callable(log_cb):
             try:
                 log_cb(msg)
@@ -54,7 +66,7 @@ class ThreadsAPIUploader:
             out_path
         ]
         try:
-            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=600)
+            subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=600)
             new_mb = os.path.getsize(out_path) / (1024 * 1024)
             self._log(f"  ✅ Compress xong: {new_mb:.1f}MB (gốc {file_size_mb:.1f}MB)", log_cb)
             return out_path, True
@@ -143,7 +155,7 @@ class ThreadsAPIUploader:
             self._log(f"❌ {self.last_error}", log_cb)
             return {"success": False, "error": self.last_error}
 
-        clean_caption = (caption or "").strip()
+        clean_caption = sanitize_caption_hashtags(str(caption or "")).strip()
         if len(clean_caption) > THREADS_MAX_CAPTION:
             clean_caption = clean_caption[:THREADS_MAX_CAPTION - 3] + "..."
 

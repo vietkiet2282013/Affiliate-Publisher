@@ -18,6 +18,15 @@ import sys
 import time
 import json
 import asyncio
+
+try:
+    from hashtag_utils import sanitize_caption_hashtags
+except ImportError:
+    try:
+        from .hashtag_utils import sanitize_caption_hashtags
+    except ImportError:
+        def sanitize_caption_hashtags(text: str) -> str:
+            return text
 import concurrent.futures
 import subprocess
 import urllib.request
@@ -37,13 +46,17 @@ try:
         INSTANCES,
         load_custom_keys,
         extract_dynamic_token,
-        get_actual_port
+        get_actual_port,
+        is_instance_running,
+        ensure_instance_running
     )
 except ImportError:
     INSTANCES = []
     load_custom_keys = lambda: {}
     extract_dynamic_token = lambda inst: inst.get("token", "")
     get_actual_port = lambda inst: inst.get("default_port", 50325)
+    is_instance_running = lambda inst: (False, 50325)
+    ensure_instance_running = lambda inst: (False, 50325)
 
 
 def get_adspower_cdp_port(adspower_id: Optional[str] = None, log_cb=None) -> Optional[int]:
@@ -68,7 +81,23 @@ def get_adspower_cdp_port(adspower_id: Optional[str] = None, log_cb=None) -> Opt
 
         if target_inst:
             inst_name = target_inst.get("name", "AdsPower")
-            actual_port = get_actual_port(target_inst)
+            
+            # Tự động mở App AdsPower nếu chưa mở
+            alive, live_port = is_instance_running(target_inst)
+            if not alive:
+                log(f"  🚀 [AdsPower {inst_name}] App chưa mở. Đang tự động mở App AdsPower...")
+                ok, live_port = ensure_instance_running(target_inst)
+                if not ok:
+                    log(f"  ❌ Không thể khởi chạy App AdsPower {inst_name} trên máy!")
+                    return None
+                actual_port = live_port
+            else:
+                actual_port = live_port or get_actual_port(target_inst)
+
+            if not actual_port:
+                log(f"  ❌ Không tìm thấy cổng LocalAPI đang hoạt động cho {inst_name}!")
+                return None
+
             token = extract_dynamic_token(target_inst) or target_inst.get("token", "")
             api_key = custom_keys.get(target_inst.get("key", ""), "")
             headers = {}
@@ -96,20 +125,47 @@ def get_adspower_cdp_port(adspower_id: Optional[str] = None, log_cb=None) -> Opt
             except Exception as e:
                 log(f"  ⚠️ Kiểm tra active profile {adspower_id} trên {inst_name} lỗi: {e}")
 
-            # Nếu chưa active, khởi động profile
-            log(f"  ⏳ [AdsPower {inst_name}] Đang khởi động profile '{adspower_id}' qua cổng {actual_port}...")
+            # Nếu chưa active, khởi động profile (CHẠY NGẦM: headless=1 & vị trí ngoài màn hình)
+            log(f"  ⏳ [AdsPower {inst_name}] Đang khởi động profile '{adspower_id}' ngầm (headless) qua cổng {actual_port}...")
             try:
+                launch_args = json.dumps([
+                    "--disable-gpu",
+                    "--mute-audio",
+                    "--renderer-process-limit=2",
+                    "--disable-background-timer-throttling",
+                    "--disable-backgrounding-occluded-windows",
+                    "--disable-renderer-backgrounding",
+                    "--window-position=3500,3500",
+                    "--window-size=1280,900",
+                    "--no-startup-window"
+                ])
+                params = {
+                    "user_id": adspower_id,
+                    "open_tabs": 1,
+                    "headless": 1,
+                    "launch_args": launch_args
+                }
                 r_start = requests.get(
                     f"{base_url}/api/v1/browser/start",
-                    params={"user_id": adspower_id, "open_tabs": 1},
+                    params=params,
                     headers=headers,
                     timeout=30
                 )
                 d_start = r_start.json()
+                if d_start.get("code") != 0:
+                    params.pop("headless", None)
+                    r_start = requests.get(
+                        f"{base_url}/api/v1/browser/start",
+                        params=params,
+                        headers=headers,
+                        timeout=30
+                    )
+                    d_start = r_start.json()
+
                 if d_start.get("code") == 0:
                     port = d_start.get("data", {}).get("debug_port")
                     if port:
-                        log(f"  ✓ [AdsPower {inst_name}] Profile '{adspower_id}' đã khởi động tại cổng CDP {port}")
+                        log(f"  ✓ [AdsPower {inst_name}] Profile '{adspower_id}' đã khởi động ngầm tại cổng CDP {port}")
                         return int(port)
                 else:
                     log(f"  ❌ Khởi động profile {adspower_id} thất bại: {d_start.get('msg')}")
@@ -200,7 +256,10 @@ class CDPClient:
             payload["params"] = params
         await self.ws.send(json.dumps(payload))
         while True:
-            resp_raw = await self.ws.recv()
+            try:
+                resp_raw = await asyncio.wait_for(self.ws.recv(), timeout=20.0)
+            except asyncio.TimeoutError:
+                raise TimeoutError(f"CDP call {method} timed out after 20s waiting for WebSocket response")
             resp = json.loads(resp_raw)
             if resp.get("id") == req_id:
                 if "error" in resp:
@@ -230,7 +289,8 @@ async def _async_upload_threads_flow(
     log,
     expected_username: Optional[str] = None,
     brand_name: Optional[str] = None,
-    brand_key: Optional[str] = None
+    brand_key: Optional[str] = None,
+    schedule_time: Optional[str] = None
 ) -> Dict[str, Any]:
     log("  🌐 Đang mở trang Threads Web trên tab mới...")
     new_tab = requests.put(
@@ -325,8 +385,8 @@ async def _async_upload_threads_flow(
             requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{page_id}")
             return {"success": False, "error": "Không thể mở hộp thoại soạn bài trên Threads Web."}
 
-        # 3. Điền Caption vào ô soạn bài
-        clean_caption = str(caption or "").strip()
+        # 3. Điền Caption vào ô soạn bài (100% không dấu)
+        clean_caption = sanitize_caption_hashtags(str(caption or "")).strip()
         if clean_caption:
             log(f"  📝 Đang nhập Caption ({len(clean_caption)} ký tự)...")
             await client.eval('''(() => {
@@ -343,10 +403,23 @@ async def _async_upload_threads_flow(
         # 4. Đính kèm video qua CDP DOM.setFileInputFiles
         log(f"  🎬 Đang đính kèm file video qua CDP: {os.path.basename(video_path)}...")
         doc = await client.call("DOM.getDocument", {"depth": -1})
-        node = await client.call("DOM.querySelector", {
-            "nodeId": doc["root"]["nodeId"],
-            "selector": 'div[role="dialog"] input[type="file"], input[type="file"]'
-        })
+        node = None
+        for f_sel in [
+            'div[role="dialog"] input[type="file"][accept*="video"]',
+            'div[role="dialog"] input[type="file"][accept*="mp4"]',
+            'div[role="dialog"] input[type="file"]',
+            'input[type="file"]'
+        ]:
+            try:
+                q_res = await client.call("DOM.querySelector", {
+                    "nodeId": doc["root"]["nodeId"],
+                    "selector": f_sel
+                })
+                if q_res and q_res.get("nodeId") and q_res.get("nodeId") > 0:
+                    node = q_res
+                    break
+            except Exception:
+                pass
         if not node or not node.get("nodeId"):
             log("  ❌ Không tìm thấy thẻ input[type='file'] trong hộp thoại Threads!")
             requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{page_id}")
@@ -404,17 +477,97 @@ async def _async_upload_threads_flow(
                 else:
                     log("  ⚠️ Không tìm thấy nút 'Thêm vào thread' trong hộp thoại")
 
-        # 6. Bấm nút "Đăng" (Post)
-        log("  🚀 Đang chờ video sẵn sàng và bấm nút 'Đăng'...")
+        # 5.5. Cài đặt Hẹn giờ (Schedule) nếu có schedule_time
+        is_scheduled = False
+        sched_label = ""
+        if schedule_time:
+            try:
+                from datetime import datetime, timezone, timedelta
+                sched_dt = datetime.fromisoformat(str(schedule_time).replace("Z", "+00:00"))
+                vn_tz = timezone(timedelta(hours=7))
+                sched_vn = sched_dt.astimezone(vn_tz)
+                target_hh = sched_vn.strftime("%H")
+                target_mm = sched_vn.strftime("%M")
+                target_day = sched_vn.day
+                sched_label = sched_vn.strftime("%H:%M ngày %d/%m/%Y")
+
+                log(f"  ⏰ [Threads] Đang thiết lập hẹn giờ đăng vào lúc: {sched_label}...")
+
+                # Bấm menu 3 chấm 'Xem thêm'
+                clicked_more = await client.eval('''(() => {
+                    const btn = document.querySelector('[role="dialog"] div[role="button"][aria-label="Xem thêm"], [role="dialog"] div[role="button"][aria-label*="Xem thêm"], [role="dialog"] div[role="button"][aria-label*="More"]');
+                    if (btn) { btn.click(); return true; }
+                    return false;
+                })()''')
+                await asyncio.sleep(1)
+
+                if clicked_more:
+                    # Bấm menuitem 'Lên lịch...'
+                    clicked_sched = await client.eval('''(() => {
+                        const items = Array.from(document.querySelectorAll('div[role="menuitem"], div[role="button"], span'));
+                        const it = items.find(el => (el.innerText || '').trim().startsWith('Lên lịch'));
+                        if (it) { it.click(); return true; }
+                        return false;
+                    })()''')
+                    await asyncio.sleep(1.5)
+
+                    if clicked_sched:
+                        # Điền giờ, phút và chọn ngày
+                        await client.eval('''((hh, mm, dayNum) => {
+                            const hhInp = document.querySelector('input[placeholder="hh"]');
+                            const mmInp = document.querySelector('input[placeholder="mm"]');
+                            if (hhInp) {
+                                hhInp.focus();
+                                hhInp.value = hh;
+                                hhInp.dispatchEvent(new Event('input', { bubbles: true }));
+                                hhInp.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                            if (mmInp) {
+                                mmInp.focus();
+                                mmInp.value = mm;
+                                mmInp.dispatchEvent(new Event('input', { bubbles: true }));
+                                mmInp.dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                            if (dayNum) {
+                                const dayBtns = Array.from(document.querySelectorAll('div[role="button"], button, span')).filter(el => {
+                                    return (el.innerText || '').trim() === String(dayNum) && el.children.length === 0;
+                                });
+                                if (dayBtns.length > 0) {
+                                    dayBtns[dayBtns.length - 1].click();
+                                }
+                            }
+                        })('%s', '%s', %d)''' % (target_hh, target_mm, target_day))
+                        await asyncio.sleep(0.5)
+
+                        # Bấm nút 'Xong'
+                        await client.eval('''(() => {
+                            const doneBtn = Array.from(document.querySelectorAll('div[role="button"], button')).find(b => (b.innerText || '').trim() === 'Xong');
+                            if (doneBtn) { doneBtn.click(); return true; }
+                            return false;
+                        })()''')
+                        await asyncio.sleep(1.5)
+                        is_scheduled = True
+                        log(f"  ✓ Đã thiết lập hẹn giờ Threads thành công vào {sched_label}!")
+            except Exception as e_sched:
+                log(f"  ⚠️ Lỗi khi cài đặt hẹn giờ Threads: {e_sched}. Tiếp tục đăng ngay.")
+                is_scheduled = False
+
+        # 6. Bấm nút "Đăng" (Post) hoặc "Lên lịch" (Schedule)
+        action_name = "Lên lịch" if is_scheduled else "Đăng"
+        log(f"  🚀 Đang chờ video sẵn sàng và bấm nút '{action_name}'...")
         post_clicked = False
         btn_coords = None
         for i in range(60):
             btn_info = await client.eval('''(() => {
                 const btns = Array.from(document.querySelectorAll('[role="dialog"] div[role="button"], [role="dialog"] button'));
-                const p = btns.filter(b => (b.innerText || '').trim() === 'Đăng').pop();
+                const p = btns.filter(b => {
+                    const t = (b.innerText || '').trim();
+                    return t === 'Đăng' || t === 'Lên lịch' || t === 'Schedule' || t === 'Post';
+                }).pop();
                 if (!p) return null;
                 const r = p.getBoundingClientRect();
                 return {
+                    text: (p.innerText || '').trim(),
                     disabled: p.getAttribute('aria-disabled') === 'true' || p.hasAttribute('disabled'),
                     x: r.x + r.width / 2,
                     y: r.y + r.height / 2
@@ -432,11 +585,14 @@ async def _async_upload_threads_flow(
                 # Backup JS click
                 await client.eval('''(() => {
                     const btns = Array.from(document.querySelectorAll('[role="dialog"] div[role="button"], [role="dialog"] button'));
-                    const p = btns.filter(b => (b.innerText || '').trim() === 'Đăng').pop();
+                    const p = btns.filter(b => {
+                        const t = (b.innerText || '').trim();
+                        return t === 'Đăng' || t === 'Lên lịch' || t === 'Schedule' || t === 'Post';
+                    }).pop();
                     if (p) p.click();
                 })()''')
                 post_clicked = True
-                log("  ✓ Đã bấm 'Đăng' bài viết thành công qua sự kiện chuột!")
+                log(f"  ✓ Đã bấm '{btn_info.get('text', action_name)}' thành công!")
                 break
             elif btn_info and btn_info.get("disabled"):
                 if i % 5 == 0:
@@ -454,18 +610,21 @@ async def _async_upload_threads_flow(
         permalink = "https://www.threads.com/"
         for sec in range(1, 100):
             await asyncio.sleep(1)
-            toast_data = await client.eval('''(() => {
-                const toasts = Array.from(document.querySelectorAll('div, span, a')).filter(el => {
-                    const t = (el.innerText || '').trim();
-                    return t.includes('Đang đăng') || t.includes('Đã đăng') || t.includes('Xem') || t.includes('Lỗi');
-                }).map(el => (el.innerText || '').trim());
-                const viewLink = Array.from(document.querySelectorAll('a')).find(a => (a.innerText || '').includes('Xem'));
-                return {
-                    isUploading: toasts.some(t => t.includes('Đang đăng')),
-                    isDone: toasts.some(t => t.includes('Đã đăng')),
-                    viewHref: viewLink ? viewLink.href : null
-                };
-            })()''')
+            try:
+                toast_data = await asyncio.wait_for(client.eval('''(() => {
+                    const toasts = Array.from(document.querySelectorAll('div, span, a')).filter(el => {
+                        const t = (el.innerText || '').trim();
+                        return t.includes('Đang đăng') || t.includes('Đã đăng') || t.includes('Xem') || t.includes('Lỗi');
+                    }).map(el => (el.innerText || '').trim());
+                    const viewLink = Array.from(document.querySelectorAll('a')).find(a => (a.innerText || '').includes('Xem'));
+                    return {
+                        isUploading: toasts.some(t => t.includes('Đang đăng')),
+                        isDone: toasts.some(t => t.includes('Đã đăng')),
+                        viewHref: viewLink ? viewLink.href : null
+                    };
+                })()'''), timeout=8.0)
+            except Exception:
+                toast_data = None
 
             if toast_data:
                 if toast_data.get("viewHref"):
@@ -479,6 +638,16 @@ async def _async_upload_threads_flow(
                     break
                 if toast_data.get("isUploading") and sec % 10 == 0:
                     log(f"  ⏳ Video đang tải lên Threads... ({sec}s)")
+            else:
+                if sec > 15:
+                    try:
+                        has_dialog = await asyncio.wait_for(client.eval('Boolean(document.querySelector("[role=\\\"dialog\\\"]"))'), timeout=4.0)
+                        if not has_dialog:
+                            is_posted = True
+                            log("  ✓ Khung soạn bài Threads đã đóng hoàn tất -> Đã xuất bản thành công!")
+                            break
+                    except Exception:
+                        pass
 
         # Chờ 3s ổn định
         await asyncio.sleep(3)
@@ -526,13 +695,15 @@ def upload_threads_info_adspower(
     brand_key: Optional[str] = None,
     expected_username: Optional[str] = None,
     brand_name: Optional[str] = None,
+    schedule_time: Optional[str] = None,
+    cdp_port: Optional[int] = None,
     log_cb=None
 ) -> Dict[str, Any]:
     """
     Kết nối tới trình duyệt AdsPower qua Direct CDP WebSocket:
     1. Mở 1 tab MỚI (giữ nguyên toàn bộ tab cũ đang nuôi acc).
     2. Upload file video và điền caption, hashtag, chuỗi reply affiliate.
-    3. Bấm Đăng và đóng tab giải phóng RAM.
+    3. Bấm Đăng hoặc Lên lịch và đóng tab giải phóng RAM.
     """
     def log(msg):
         if log_cb:
@@ -543,26 +714,31 @@ def upload_threads_info_adspower(
     if not video_path or not os.path.exists(video_path):
         return {"success": False, "error": f"Không tìm thấy file video: {video_path}"}
 
-    log(f"🚀 Đang kết nối trình duyệt AdsPower cho kênh {brand_key or ''} (Profile: {adspower_id or 'mặc định'})...")
-    cdp_port = get_adspower_cdp_port(adspower_id=adspower_id, log_cb=log)
     if not cdp_port:
-        return {
-            "success": False,
-            "error": f"Không tìm thấy profile AdsPower ({adspower_id or 'đang mở'})! Hãy đảm bảo app AdsPower đang bật."
-        }
+        log(f"🚀 Đang kết nối trình duyệt AdsPower cho kênh {brand_key or ''} (Profile: {adspower_id or 'mặc định'})...")
+        cdp_port = get_adspower_cdp_port(adspower_id=adspower_id, log_cb=log)
+        if not cdp_port:
+            return {
+                "success": False,
+                "error": f"Không tìm thấy profile AdsPower ({adspower_id or 'đang mở'})! Hãy đảm bảo app AdsPower đang bật."
+            }
 
     log(f"  ✓ Đã kết nối cổng CDP AdsPower: {cdp_port}. Bắt đầu Direct CDP...")
 
     try:
-        coro = _async_upload_threads_flow(
-            video_path=video_path,
-            caption=caption,
-            comments=comments,
-            cdp_port=cdp_port,
-            log=log,
-            expected_username=expected_username,
-            brand_name=brand_name,
-            brand_key=brand_key
+        coro = asyncio.wait_for(
+            _async_upload_threads_flow(
+                video_path=video_path,
+                caption=caption,
+                comments=comments,
+                cdp_port=cdp_port,
+                log=log,
+                expected_username=expected_username,
+                brand_name=brand_name,
+                brand_key=brand_key,
+                schedule_time=schedule_time
+            ),
+            timeout=240.0
         )
         try:
             loop = asyncio.get_event_loop()
@@ -573,6 +749,9 @@ def upload_threads_info_adspower(
                 return pool.submit(asyncio.run, coro).result()
         else:
             return asyncio.run(coro)
+    except asyncio.TimeoutError:
+        log("  ⚠️ Hết thời gian chờ đăng Threads (Timeout 240s). Tự động đóng tab để tiếp tục các kênh khác.")
+        return {"success": False, "error": "Hết thời gian chờ đăng Threads (Timeout 240s)"}
     except Exception as e_all:
         log(f"  ❌ Lỗi khi đăng Threads qua AdsPower: {e_all}")
         return {"success": False, "error": str(e_all)}

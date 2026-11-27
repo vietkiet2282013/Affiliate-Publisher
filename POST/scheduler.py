@@ -20,6 +20,17 @@ from uploaders import (
 
 import threading
 
+try:
+    from hashtag_utils import sanitize_caption_hashtags, to_clean_hashtag
+except ImportError:
+    try:
+        from .hashtag_utils import sanitize_caption_hashtags, to_clean_hashtag
+    except ImportError:
+        def sanitize_caption_hashtags(text: str) -> str:
+            return text
+        def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
+            return text
+
 QUEUE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config/schedule_queue.json")
 _queue_file_lock = threading.Lock()
 
@@ -73,8 +84,8 @@ def add_schedule_task(
         "id": task_id,
         "brand_key": brand_key,
         "video_path": os.path.abspath(video_path),
-        "title": title,
-        "caption": caption,
+        "title": sanitize_caption_hashtags(title or ""),
+        "caption": sanitize_caption_hashtags(caption or ""),
         "comment": comment,
         "platforms": platforms,
         "scheduled_time_str": target_dt.strftime("%Y-%m-%d %H:%M:%S"),
@@ -232,8 +243,8 @@ def run_scheduled_worker():
                 brand_key = task["brand_key"]
                 brand_data = brands.get(brand_key, {})
                 video_path = task["video_path"]
-                title = task.get("title", "")
-                caption = task.get("caption", "")
+                title = sanitize_caption_hashtags(task.get("title", ""))
+                caption = sanitize_caption_hashtags(task.get("caption", ""))
                 comment = task.get("comment", "")
                 platforms = task.get("platforms", [])
 

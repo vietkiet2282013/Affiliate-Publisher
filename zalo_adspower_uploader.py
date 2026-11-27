@@ -1,12 +1,17 @@
 import os
+import sys
+import subprocess
 import json
 from typing import Optional, Dict, Any
 
 def record_zalo_post_history(brand_key: str, video_path: str, title: str, products: list, result_msg: str, schedule_time: Optional[str] = None):
     """Lưu lịch sử đăng Zalo Video vào file cấu hình độc lập để tra cứu."""
     import datetime
-    hist_path = r"C:\Affiliate\post1\POST\config\zalo_posted_history.json"
-    os.makedirs(os.path.dirname(hist_path), exist_ok=True)
+    post1_dir = os.path.dirname(os.path.abspath(__file__))
+    hist_path = os.path.join(post1_dir, "POST", "config", "zalo_posted_history.json")
+    d_dir = os.path.dirname(hist_path)
+    if d_dir:
+        os.makedirs(d_dir, exist_ok=True)
     history = {}
     if os.path.exists(hist_path):
         try:
@@ -123,7 +128,10 @@ CHANNEL_SLUG_MAP = {
     "yeu_da_hon_bo": "#yeudahonbo",
     "che_that_khen_that": "#chethatkhenthat",
     "do_choi_cho_be": "#dochoichobe",
-    "choi_cung_con": "#choicungcon",
+    "chua_lanh_cai_chuong": "#chualanhcaichuong",
+    "chữa lành cái chuồng": "#chualanhcaichuong",
+    "dung_tin_quang_cao": "#dungtinquangcao",
+    "đừng tin quảng cáo": "#dungtinquangcao",
     "hoc_cach_dep_trai": "#hoccachdeptrai",
     "cam_nang_me_bim": "#camnangmebim",
     "tiem_an_vat_la": "#tiemanvatla",
@@ -996,6 +1004,998 @@ async def _async_upload_zalo_flow(
         }
 
 
+CHANNEL_NATIVE_BROWSERS = {
+    "review_that_viec_that": "Google Chrome",
+    "noi_that_dung_that": "Firefox",
+    "dung_roi_moi_noi": "Microsoft Edge"
+}
+
+class NativeZaloBrowserClient:
+    def __init__(self, browser_name: str, url_substr: str = "video.zalo.me"):
+        self.browser_name = browser_name
+        self.url_substr = url_substr
+        self._m = None
+        if self.browser_name == "Firefox":
+            self._ensure_firefox_marionette()
+
+    def _ensure_firefox_marionette(self):
+        """Đảm bảo kết nối Marionette tới Firefox trên port 2828."""
+        try:
+            from marionette_driver.marionette import Marionette
+            m = Marionette('127.0.0.1', port=2828)
+            m.start_session()
+            m.set_context(m.CONTEXT_CONTENT)
+            self._m = m
+            return
+        except Exception:
+            pass
+
+        try:
+            subprocess.run(["pkill", "-9", "-f", "firefox"], check=False)
+            time.sleep(1)
+            env = os.environ.copy()
+            env["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"
+            subprocess.Popen([
+                "/Applications/Firefox.app/Contents/MacOS/firefox",
+                "-marionette",
+                "--remote-debugging-port", "9222",
+                "--remote-allow-system-access"
+            ], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(3)
+            from marionette_driver.marionette import Marionette
+            m = Marionette('127.0.0.1', port=2828)
+            m.start_session()
+            m.set_context(m.CONTEXT_CONTENT)
+            self._m = m
+        except Exception as e:
+            print(f"⚠️ Không thể kết nối Firefox Marionette: {e}")
+
+    def get_url(self) -> str:
+        """Lấy URL của tab Zalo hiện tại mà không cần gọi JavaScript."""
+        if self.browser_name == "Firefox":
+            try:
+                if not self._m:
+                    self._ensure_firefox_marionette()
+                return self._m.get_url() or ""
+            except Exception:
+                return ""
+
+        script = f'''
+        tell application "{self.browser_name}"
+            set matchedUrl to ""
+            repeat with w in windows
+                repeat with t in tabs of w
+                    if (URL of t) contains "{self.url_substr}" then
+                        set matchedUrl to URL of t
+                        exit repeat
+                    end if
+                end repeat
+                if matchedUrl is not "" then exit repeat
+            end repeat
+            return matchedUrl
+        end tell
+        '''
+        try:
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5)
+            return res.stdout.strip()
+        except Exception:
+            return ""
+
+    def navigate(self, url: str) -> bool:
+        """Điều hướng tab Zalo sang URL mới (không timeout)."""
+        if self.browser_name == "Firefox":
+            try:
+                if not self._m:
+                    self._ensure_firefox_marionette()
+                current = self._m.get_url() or ""
+                if url.rstrip('/') in current or current.rstrip('/') in url:
+                    return True
+                self._m.navigate(url)
+                time.sleep(1.5)
+                return True
+            except Exception:
+                return False
+
+        current = self.get_url()
+        # Nếu đã ở đúng trang rồi thì không reload lại để tránh làm mới lại DOM/WebKit
+        if current and (url.rstrip('/') in current or current.rstrip('/') in url):
+            return True
+
+        if not current:
+            # Chưa có cửa sổ/tab nào, mở mới
+            script_open = f'''
+            tell application "{self.browser_name}"
+                open location "{url}"
+            end tell
+            '''
+            try:
+                subprocess.run(["osascript", "-e", script_open], capture_output=True, text=True, timeout=10)
+                time.sleep(2.5)
+                return True
+            except Exception:
+                return False
+
+        if self.browser_name == "Safari":
+            script = f'''
+            tell application "Safari"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if (URL of t) contains "{self.url_substr}" then
+                            set URL of t to "{url}"
+                            return "ok"
+                        end if
+                    end repeat
+                end repeat
+            end tell
+            '''
+        else:
+            script = f'''
+            tell application "{self.browser_name}"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if (URL of t) contains "{self.url_substr}" then
+                            set URL of t to "{url}"
+                            return "ok"
+                        end if
+                    end repeat
+                end repeat
+            end tell
+            '''
+        try:
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=10)
+            time.sleep(1.8)
+            return res.stdout.strip() == "ok"
+        except Exception:
+            return False
+
+    def eval(self, js_code: str) -> str:
+        """Thực thi JavaScript ngầm trên tab Zalo mà KHÔNG BAO GIỜ gọi activate hay chiếm màn hình."""
+        if self.browser_name == "Firefox":
+            try:
+                if not self._m:
+                    self._ensure_firefox_marionette()
+                js_to_run = js_code.strip()
+                if not js_to_run.startswith("return"):
+                    js_to_run = f"return ({js_to_run});"
+                try:
+                    res = self._m.execute_script(js_to_run)
+                except Exception:
+                    res = self._m.execute_script(js_code.strip())
+                if res is None:
+                    return ""
+                if isinstance(res, bool):
+                    return "true" if res else "false"
+                if isinstance(res, (dict, list)):
+                    return json.dumps(res, ensure_ascii=False)
+                return str(res)
+            except Exception as e:
+                return f"ERR: {e}"
+
+        clean_js = js_code.strip()
+        escaped_js = clean_js.replace("\\", "\\\\").replace('"', '\\"')
+        
+        if self.browser_name == "Safari":
+            script = f'''
+            tell application "Safari"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if URL of t contains "{self.url_substr}" then
+                            return do JavaScript "{escaped_js}" in t
+                        end if
+                    end repeat
+                end repeat
+            end tell
+            '''
+        else: # Google Chrome or Microsoft Edge
+            script = f'''
+            tell application "{self.browser_name}"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if URL of t contains "{self.url_substr}" then
+                            return execute t javascript "{escaped_js}"
+                        end if
+                    end repeat
+                end repeat
+            end tell
+            '''
+        
+        try:
+            res = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=15)
+            return res.stdout.strip()
+        except Exception as e:
+            return f"ERR: {e}"
+
+    def upload_file_flash(self, video_path: str, log_cb=print) -> bool:
+        """Nạp file video siêu tốc và phục hồi ngay lập tức cửa sổ đang làm việc của người dùng."""
+        abs_path = os.path.abspath(video_path)
+        if not os.path.exists(abs_path):
+            log_cb(f"❌ File không tồn tại: {abs_path}")
+            return False
+
+        if self.browser_name == "Firefox":
+            log_cb("  📤 Đang nạp video trực tiếp vào Firefox (chạy ngầm 100%)...")
+            try:
+                if not self._m:
+                    self._ensure_firefox_marionette()
+                self._m.execute_script('''
+                    const b = Array.from(document.querySelectorAll("button")).find(x => (x.innerText||"").trim() === "Đăng video" && x.offsetWidth > 0);
+                    if (b) b.click();
+                ''')
+                time.sleep(1.0)
+                self._m.execute_script('''
+                    const inp = document.querySelector('input[type="file"]');
+                    if (inp) {
+                        inp.style.display = 'block';
+                        inp.style.visibility = 'visible';
+                        inp.style.opacity = '1';
+                        inp.style.width = '100px';
+                        inp.style.height = '100px';
+                    }
+                ''')
+                time.sleep(0.5)
+                inp = self._m.find_element('css selector', 'input[type="file"]')
+                inp.send_keys(abs_path)
+                log_cb("  ⚡ Đã nạp file video trực tiếp vào Firefox (không popup, không chiếm màn hình)!")
+                return True
+            except Exception as e:
+                log_cb(f"  ❌ Lỗi nạp video Firefox: {e}")
+                return False
+
+        # Đưa đường dẫn vào clipboard
+        subprocess.run(["pbcopy"], input=abs_path.encode("utf-8"))
+
+        # Bước 1: Mở modal tải video hoàn toàn ngầm nếu chưa mở
+        log_cb(f"  📤 Đang mở khung nạp video trên {self.browser_name} (chạy ngầm)...")
+        self.eval("""
+        (() => {
+            const chonBtn = Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").trim() === "Chọn video" && b.offsetWidth > 0);
+            if (chonBtn) return "already_open";
+            const b = Array.from(document.querySelectorAll("button")).find(x => (x.innerText||"").trim() === "Đăng video" && x.offsetWidth > 0);
+            if (b) {
+                b.click();
+                return "clicked";
+            }
+            return "not_found";
+        })()
+        """)
+        time.sleep(1.2)
+
+        # Bước 2: Kích hoạt file picker bằng cách focus nút 'Chọn video'
+        log_cb(f"  🎯 Đang focus nút 'Chọn video' trên {self.browser_name}...")
+        focus_ok = False
+        for _ in range(10):
+            res_focus = self.eval("""
+            (() => {
+                const btn = Array.from(document.querySelectorAll("button")).find(b => (b.innerText||"").trim() === "Chọn video" && b.offsetWidth > 0);
+                if (btn) {
+                    btn.focus();
+                    return true;
+                }
+                return false;
+            })()
+            """)
+            if res_focus == "true":
+                focus_ok = True
+                break
+            time.sleep(0.4)
+
+        if not focus_ok:
+            log_cb(f"  ⚠️ Không tìm thấy nút 'Chọn video' hiển thị trên {self.browser_name}!")
+            return False
+
+        time.sleep(0.5)
+
+        # Bước 3: Nạp đường dẫn và phục hồi ngay lập tức ứng dụng người dùng đang dùng
+        script_paste = f'''
+        tell application "System Events"
+            set prevApp to name of first process whose frontmost is true
+        end tell
+
+        tell application "{self.browser_name}" to activate
+        delay 0.3
+        tell application "System Events"
+            tell process "{self.browser_name}"
+                key code 49 -- Space để click nút Chọn video đã được focus
+                delay 0.8
+                keystroke "g" using {{command down, shift down}}
+                delay 0.5
+                keystroke "v" using {{command down}}
+                delay 0.5
+                key code 36 -- Return vào folder
+                delay 0.6
+                key code 36 -- Return chọn file
+            end tell
+        end tell
+
+        -- Phục hồi lại ngay ứng dụng đang làm việc của người dùng
+        try
+            tell application prevApp to activate
+        end try
+        '''
+        subprocess.run(["osascript", "-e", script_paste], timeout=12)
+        log_cb("  ⚡ Đã truyền file video và giữ nguyên màn hình làm việc của bạn!")
+        return True
+
+
+def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_cb=print) -> bool:
+    """Đồng bộ sản phẩm vào Trang sản phẩm (Zalo Shop) hoàn toàn ngầm qua Native Client trước khi nạp video."""
+    if not products:
+        return True
+
+    log_cb(f"🛒 [Bước 1: Trang sản phẩm] Đang vào Zalo Shop (https://video.zalo.me/creator/trang-thong-tin) để kiểm tra {len(products)} sản phẩm...")
+    client.navigate("https://video.zalo.me/creator/trang-thong-tin")
+
+    # Chờ trang tải hoàn tất
+    for _ in range(25):
+        time.sleep(0.6)
+        ready = client.eval("!!document.querySelector('button, table, .ant-table')")
+        if ready == "true":
+            break
+    time.sleep(1.0)
+
+    for prod in products:
+        p_name = (prod.get("title") or "").strip()
+        z_link = (prod.get("zalo_link") or "").strip()
+        p_img = prod.get("image_path") or ""
+        if not z_link:
+            continue
+        if not p_name:
+            p_name = f"Sản phẩm {prod.get('index', 1)}"
+
+        # Kiểm tra sản phẩm đã có trong bảng chưa
+        check_js = f"""
+        (() => {{
+            function cleanStr(s) {{
+                if (!s) return '';
+                return s.normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9\\s]/g, ' ').replace(/\\s+/g, ' ').trim();
+            }}
+            const cleanT = cleanStr({json.dumps(p_name)});
+            const tWords = cleanT.split(' ').filter(w => w.length > 2);
+            const rows = Array.from(document.querySelectorAll('tr, .ant-table-row, table tbody tr'));
+            return rows.some(r => {{
+                const cleanR = cleanStr(r.innerText || '');
+                if (cleanR.includes(cleanT) || (cleanT.length > 20 && cleanR.includes(cleanT.slice(0, 30)))) return true;
+                if (tWords.length >= 3) {{
+                    const rWords = new Set(cleanR.split(' ').filter(w => w.length > 2));
+                    let m = 0;
+                    tWords.forEach(w => {{ if (rWords.has(w)) m++; }});
+                    if (m >= 4 && (m / tWords.length) >= 0.75) return true;
+                }}
+                return false;
+            }});
+        }})()
+        """
+        exists = client.eval(check_js)
+        if exists == "true":
+            log_cb(f"  ✅ Sản phẩm '{p_name[:35]}...' đã có sẵn trên Zalo Shop!")
+            continue
+
+        log_cb(f"  ➕ Đang thêm sản phẩm mới vào Zalo Shop: '{p_name[:35]}...'")
+        client.eval("""
+        (() => {
+            const btn = Array.from(document.querySelectorAll('button')).find(b => (b.innerText||'').includes('Thêm mới'));
+            if (btn) btn.click();
+        })()
+        """)
+        time.sleep(1.2)
+
+        # Nạp ảnh qua base64 DataTransfer ngầm 100% không cần popup hệ thống
+        if p_img and os.path.exists(p_img):
+            try:
+                with open(p_img, "rb") as f_img:
+                    b64_img = base64.b64encode(f_img.read()).decode("utf-8")
+                img_js = f"""
+                (() => {{
+                    const b64 = "{b64_img}";
+                    const byteChars = atob(b64);
+                    const byteNums = new Array(byteChars.length);
+                    for (let i = 0; i < byteChars.length; i++) {{
+                        byteNums[i] = byteChars.charCodeAt(i);
+                    }}
+                    const byteArray = new Uint8Array(byteNums);
+                    const blob = new Blob([byteArray], {{ type: "image/jpeg" }});
+                    const file = new File([blob], "product_1.jpg", {{ type: "image/jpeg" }});
+                    const inp = document.querySelector(".ant-modal input[type='file']");
+                    if (inp) {{
+                        const dt = new DataTransfer();
+                        dt.items.add(file);
+                        inp.files = dt.files;
+                        inp.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                        inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                        return true;
+                    }}
+                    return false;
+                }})()
+                """
+                client.eval(img_js)
+                time.sleep(1.0)
+            except Exception as _e_img:
+                log_cb(f"  ⚠️ Lỗi nạp ảnh: {_e_img}")
+
+        # Điền tên và link sản phẩm
+        fill_js = f"""
+        (() => {{
+            function setInput(el, val) {{
+                if (!el) return false;
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(el, val);
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                return true;
+            }}
+            const modal = document.querySelector('.ant-modal');
+            if (!modal) return false;
+            setInput(modal.querySelector('input[name="name"]'), {json.dumps(p_name)});
+            const radios = Array.from(modal.querySelectorAll('.ant-radio-wrapper'));
+            const outRadio = radios.find(r => r.innerText.includes('ngoài nền tảng'));
+            if (outRadio && !outRadio.classList.contains('ant-radio-wrapper-checked')) {{
+                outRadio.click();
+            }}
+            setInput(modal.querySelector('input[name="link"]'), {json.dumps(z_link)});
+            return true;
+        }})()
+        """
+        client.eval(fill_js)
+        time.sleep(0.5)
+
+        # Bấm Hoàn tất
+        client.eval("""
+        (() => {
+            const modal = document.querySelector('.ant-modal');
+            if (!modal) return;
+            const btn = Array.from(modal.querySelectorAll('button')).find(b => (b.innerText||'').includes('Hoàn tất'));
+            if (btn) btn.click();
+        })()
+        """)
+        time.sleep(2.0)
+        log_cb(f"  🎉 Đã lưu sản phẩm '{p_name[:35]}...' vào Trang sản phẩm Zalo!")
+
+    # Quay về trang creator/video để đăng video
+    log_cb("🎬 [Bước 2: Đăng video] Đang quay lại https://video.zalo.me/creator/video để đăng video...")
+    client.navigate("https://video.zalo.me/creator/video")
+    for _ in range(25):
+        time.sleep(0.5)
+        ready = client.eval("!!document.querySelector('button')")
+        if ready == "true":
+            break
+    time.sleep(1.0)
+    return True
+
+
+def upload_zalo_native_browser(
+    video_path: str,
+    title: str = "",
+    caption: str = "",
+    tags: list = None,
+    brand_key: Optional[str] = None,
+    browser_name: str = "Google Chrome",
+    log_cb=None,
+    auto_publish: bool = True,
+    schedule_time: Optional[str] = None,
+    products: Optional[list] = None
+) -> Dict[str, Any]:
+    def log(msg):
+        if log_cb:
+            log_cb(msg)
+        else:
+            print(msg)
+
+    log(f"🚀 [Zalo Video Native] Bắt đầu tự động hóa ngầm trên trình duyệt '{browser_name}' cho kênh '{brand_key}'...")
+    client = NativeZaloBrowserClient(browser_name)
+
+    # Kiểm tra xem Zalo tab có đang mở không
+    cur_title = client.eval("document.title")
+    if not cur_title or "zalo" not in cur_title.lower():
+        log(f"⚠️ Chưa thấy tab Zalo Video Creator trên {browser_name}, đang mở ngầm...")
+        subprocess.run(["open", "-g", "-a", browser_name, "https://video.zalo.me/creator/video"])
+        for _ in range(15):
+            time.sleep(1)
+            if "zalo" in (client.eval("document.title") or "").lower():
+                break
+
+    # Lấy danh sách sản phẩm
+    if products is None:
+        folder_path = os.path.dirname(os.path.abspath(video_path))
+        all_products = extract_all_zalo_products(folder_path, video_path=video_path)
+        if not all_products:
+            single = extract_product_metadata(video_path)
+            if single.get("zalo_link") and single.get("product_name"):
+                all_products = [{
+                    "index": 1,
+                    "title": single["product_name"],
+                    "zalo_link": single["zalo_link"],
+                    "image_path": single.get("product_img", ""),
+                    "orig_link": ""
+                }]
+        products = all_products[:4] if len(all_products) > 4 else all_products
+
+    target_count = len(products)
+    log(f"📦 [Sản phẩm Zalo] Có {target_count} sản phẩm cho video này.")
+
+    # 1. BƯỚC 1: ĐỒNG BỘ SẢN PHẨM VÀO TRANG SẢN PHẨM TRƯỚC TIÊN
+    if products and len(products) > 0:
+        try:
+            sync_zalo_shop_native(client, products, log_cb=log)
+        except Exception as _e_sync:
+            log(f"  ⚠️ Lỗi đồng bộ Trang sản phẩm: {_e_sync}")
+
+    # Đảm bảo ở trang https://video.zalo.me/creator/video
+    cur_href = client.eval("window.location.href")
+    if "creator/video" not in (cur_href or ""):
+        client.navigate("https://video.zalo.me/creator/video")
+        for _ in range(25):
+            time.sleep(0.5)
+            if "creator/video" in (client.eval("window.location.href") or ""):
+                break
+    time.sleep(1.0)
+
+    # 2. Upload video file qua upload_file_flash
+    ok = client.upload_file_flash(video_path, log_cb=log)
+    if not ok:
+        return {"success": False, "error": "Không thể nạp file video"}
+
+    # 3. Chờ video upload hoàn tất
+    log("⏳ Đang chờ video tải lên và hoàn tất xử lý (chạy ngầm)...")
+    upload_done = False
+    for sec in range(90):
+        time.sleep(1.0)
+        st_raw = client.eval("""
+        (() => {
+            const v = document.querySelector('video');
+            const editor = document.querySelector('.input-conteneditable, [contenteditable="true"]');
+            const modal = document.querySelector('.ant-modal');
+            const modalDisp = modal ? window.getComputedStyle(modal).display : 'none';
+            const txt = document.body.innerText;
+            const m = txt.match(/(?:Đang tải lên|Tải lên|Đang đăng tải|Đang xử lý)\\s*(\\d+)?%?/i);
+            return JSON.stringify({
+                duration: (v && !isNaN(v.duration)) ? v.duration : 0,
+                hasEditor: !!editor,
+                modalDisp: modalDisp,
+                uploadTxt: m ? m[0] : null
+            });
+        })()
+        """)
+        try:
+            st = json.loads(st_raw) if st_raw and st_raw.startswith("{") else {}
+        except Exception:
+            st = {}
+
+        if st.get("uploadTxt") and sec % 5 == 0:
+            log(f"   {st.get('uploadTxt')} (đã chờ {sec}s)...")
+
+        if st.get("hasEditor") and st.get("duration", 0) > 0 and sec >= 2:
+            upload_done = True
+            dur = st.get("duration")
+            mins = int(dur // 60)
+            secs = int(dur % 60)
+            log(f"  🎉 Video đã tải lên hoàn tất! Thời lượng: {mins:02d}:{secs:02d}")
+            if st.get("modalDisp") != "none":
+                client.eval("document.querySelector('.ant-modal-close')?.click()")
+            break
+    else:
+        client.eval("document.querySelector('.ant-modal-close')?.click()")
+
+    if not upload_done:
+        log("❌ [Zalo Video Native] Video tải lên thất bại hoặc quá thời gian xử lý (90s). Đã hủy tiến trình đăng!")
+        return {
+            "success": False,
+            "error": "Tải video lên Zalo Creator thất bại hoặc quá thời gian xử lý (90s)"
+        }
+
+    time.sleep(1.0)
+
+    # 4. Tắt AI 100%
+    ai_status = client.eval("""
+    (() => {
+        const sw = document.querySelector('.ant-switch');
+        if (!sw) return 'no switch';
+        const checked = sw.getAttribute('aria-checked');
+        if (checked === 'true') {
+            sw.click();
+            return 'toggled to false';
+        }
+        return checked;
+    })()
+    """)
+    log(f"  🛡️ Trạng thái 'Nội dung do AI tạo': OFF ({ai_status})")
+    time.sleep(0.5)
+
+    # 5. Xử lý Tiêu đề + Hashtags
+    candidate_tags = []
+    channel_tag = ""
+    if brand_key:
+        bk_clean = str(brand_key).lower().strip()
+        channel_tag = CHANNEL_SLUG_MAP.get(bk_clean) or to_clean_zalo_hashtag(bk_clean)
+    if channel_tag:
+        candidate_tags.append(channel_tag)
+
+    raw_candidates = []
+    if tags:
+        raw_candidates.extend(tags)
+    if title:
+        raw_candidates.extend(re.findall(r'#[\w\u0080-\uffff]+', title))
+    if caption:
+        raw_candidates.extend(re.findall(r'#[\w\u0080-\uffff]+', caption))
+
+    for raw in raw_candidates:
+        if not raw:
+            continue
+        raw_str = str(raw).strip()
+        raw_lower = raw_str.lower().replace('#', '').strip()
+        if raw_lower in CHANNEL_SLUG_MAP or (channel_tag and to_clean_zalo_hashtag(raw_str) == channel_tag):
+            continue
+        cleaned = to_clean_zalo_hashtag(raw_str)
+        if not cleaned or cleaned.lower() in [x.lower() for x in candidate_tags]:
+            continue
+        candidate_tags.append(cleaned)
+
+    fallbacks = ['#review', '#giadung', '#meovat', '#tienich']
+    for fb in fallbacks:
+        if len(candidate_tags) >= 4:
+            break
+        if fb not in [x.lower() for x in candidate_tags]:
+            candidate_tags.append(fb)
+
+    final_tags = candidate_tags[:4]
+    clean_title = re.sub(r'#[\w\u0080-\uffff]+', '', title or '').strip()
+    clean_title = re.sub(r'\s+', ' ', clean_title).strip()
+    if not clean_title:
+        clean_title = (title or '').strip()
+
+    tag_part = ' '.join(final_tags)
+    full_content = f"{clean_title} {tag_part}".strip() if tag_part else clean_title
+
+    log(f"✍️ Đang điền nội dung mô tả video ({len(full_content)} ký tự)...")
+    fill_js = f"""
+    (() => {{
+        const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
+        if (!el) return 'Editor not found';
+        el.focus();
+        document.execCommand('selectAll', false, null);
+        document.execCommand('delete', false, null);
+        document.execCommand('insertText', false, {json.dumps(full_content)});
+        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+        return JSON.stringify({{ success: true, textLen: el.innerText.length }});
+    }})()
+    """
+    client.eval(fill_js)
+    log("  ✅ Đã điền xong mô tả & hashtag Zalo!")
+    time.sleep(1.0)
+
+    # 6. Gắn nhãn sản phẩm
+    if target_count > 0:
+        log(f"🏷️ Đang gắn {target_count} nhãn sản phẩm vào video...")
+        # Xóa nhãn cũ nếu có
+        client.eval("""
+        (() => {
+            const del = document.querySelector('.anticon-delete');
+            if (del) del.click();
+        })()
+        """)
+        time.sleep(0.5)
+        client.eval("""
+        (() => {
+            const btns = Array.from(document.querySelectorAll('.ant-popover button'));
+            const xoaBtn = btns.find(b => b.innerText.trim() === 'Xóa');
+            if (xoaBtn) xoaBtn.click();
+        })()
+        """)
+        time.sleep(0.8)
+
+        # Click Thêm nhãn & Click Trang sản phẩm trong dropdown hoàn toàn ngầm (có retry)
+        modal_opened = False
+        for attempt in range(4):
+            check_modal = client.eval("""
+            (() => {
+                const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => m.offsetParent !== null && m.innerText.includes('Chọn nội dung trưng bày'));
+                return !!modal;
+            })()
+            """)
+            if check_modal == "true" or check_modal is True:
+                modal_opened = True
+                break
+
+            if browser_name == "Firefox" and getattr(client, "_m", None):
+                try:
+                    trigger = client._m.find_element('css selector', 'a.ant-dropdown-trigger')
+                    trigger.click()
+                    time.sleep(0.8)
+                    items = client._m.find_elements('css selector', '.ant-dropdown:not(.ant-dropdown-hidden) li, .ant-dropdown:not(.ant-dropdown-hidden) div')
+                    for it in items:
+                        if 'Trang sản phẩm' in it.text:
+                            it.click()
+                            time.sleep(1.5)
+                            break
+                    continue
+                except Exception:
+                    pass
+
+            client.eval("""
+            (() => {
+                const dd = document.querySelector('.ant-dropdown:not(.ant-dropdown-hidden)');
+                if (dd) {
+                    const btn = Array.from(dd.querySelectorAll('button, li, a')).find(b => (b.innerText||'').trim() === 'Trang sản phẩm');
+                    if (btn) {
+                        btn.click();
+                        return;
+                    }
+                }
+                const a = document.querySelector('a.ant-dropdown-trigger') ||
+                          Array.from(document.querySelectorAll('*')).find(e => (e.innerText||'').trim() === '+ Thêm nhãn' || (e.innerText||'').trim() === 'Thêm nhãn');
+                if (a) {
+                    ['mouseenter', 'mouseover', 'mousedown', 'mouseup', 'click'].forEach(type => {
+                        a.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+                    });
+                }
+            })()
+            """)
+            time.sleep(1.0)
+            client.eval("""
+            (() => {
+                const dd = document.querySelector('.ant-dropdown:not(.ant-dropdown-hidden)');
+                if (dd) {
+                    const btn = Array.from(dd.querySelectorAll('button, li, a')).find(b => (b.innerText||'').trim() === 'Trang sản phẩm');
+                    if (btn) btn.click();
+                }
+            })()
+            """)
+            time.sleep(1.0)
+
+        log("  👉 Đã mở popup 'Chọn nội dung trưng bày'...")
+
+        # Tích chọn sản phẩm trong popup
+        target_titles = [p.get("title", "").strip() for p in products if p.get("title")]
+        select_js = f"""
+        (() => {{
+            const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => m.offsetParent !== null && m.innerText.includes('Chọn nội dung trưng bày'));
+            if (!modal) return JSON.stringify({{ error: 'modal not found' }});
+
+            const targetNames = {json.dumps(target_titles)};
+            const cbs = Array.from(modal.querySelectorAll('.ant-checkbox'));
+            if (cbs.length === 0) return JSON.stringify({{ error: 'no checkboxes found' }});
+
+            const cards = cbs.map((cb, idx) => {{
+                let p = cb.closest('.cursor-pointer') || cb.parentElement.parentElement;
+                return {{
+                    idx: idx,
+                    cb: cb,
+                    input: cb.querySelector('input') || cb,
+                    text: p ? p.innerText.replace(/\\s+/g, ' ').trim() : ''
+                }};
+            }});
+
+            // Bỏ chọn tất cả
+            cards.forEach(c => {{
+                const isChecked = c.cb.classList.contains('ant-checkbox-checked') || !!c.cb.querySelector('input:checked');
+                if (isChecked) c.input.click();
+            }});
+
+            function cleanStr(s) {{
+                if (!s) return '';
+                return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9\\s]/g, ' ').replace(/\\s+/g, ' ').trim();
+            }}
+
+            const selectedIndices = new Set();
+            targetNames.forEach(tName => {{
+                if (!tName || selectedIndices.size >= 4) return;
+                const cleanT = cleanStr(tName);
+                const tWords = cleanT.split(' ').filter(w => w.length > 2);
+
+                let bestCard = null;
+                let bestScore = 0;
+
+                cards.forEach(c => {{
+                    if (selectedIndices.has(c.idx) || !c.text) return;
+                    const cleanC = cleanStr(c.text);
+                    if (cleanC.includes(cleanT) || (cleanT.length > 15 && cleanC.includes(cleanT.slice(0, 25)))) {{
+                        bestCard = c;
+                        bestScore = 100;
+                        return;
+                    }}
+                    if (cleanT.includes(cleanC) && cleanC.length > 15) {{
+                        bestCard = c;
+                        bestScore = 95;
+                        return;
+                    }}
+                    if (tWords.length > 0) {{
+                        const cWords = new Set(cleanC.split(' ').filter(w => w.length > 2));
+                        let matchWords = 0;
+                        tWords.forEach(w => {{ if (cWords.has(w)) matchWords++; }});
+                        const ratio = matchWords / tWords.length;
+                        if (matchWords >= 3 && ratio >= 0.5 && matchWords > bestScore) {{
+                            bestScore = matchWords;
+                            bestCard = c;
+                        }}
+                    }}
+                }});
+
+                if (bestCard) selectedIndices.add(bestCard.idx);
+            }});
+
+            cards.forEach(c => {{
+                if (selectedIndices.has(c.idx)) {{
+                    const isChecked = c.cb.classList.contains('ant-checkbox-checked') || !!c.cb.querySelector('input:checked');
+                    if (!isChecked) c.input.click();
+                }}
+            }});
+
+            return JSON.stringify({{ success: true, count: selectedIndices.size }});
+        }})()
+        """
+        client.eval(select_js)
+        time.sleep(1.0)
+
+        # Click Chọn để áp dụng
+        client.eval("""
+        (() => {
+            const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => m.offsetParent !== null && m.innerText.includes('Chọn nội dung trưng bày'));
+            if (!modal) return;
+            const btn = Array.from(modal.querySelectorAll('button')).find(b => b.innerText.trim() === 'Chọn');
+            if (btn) btn.click();
+        })()
+        """)
+        time.sleep(1.5)
+        log(f"  🎉 Đã gắn xong {target_count} nhãn sản phẩm!")
+
+    # 7. Hẹn giờ nếu có schedule_time
+    if schedule_time:
+        log(f"⏰ Đang thiết lập hẹn giờ đăng lúc {schedule_time}...")
+        parts = schedule_time.strip().split()
+        if len(parts) >= 2:
+            target_date = parts[0]
+            time_parts = parts[1].split(':')
+            target_hour = f"{int(time_parts[0]):02d}"
+            target_minute = f"{int(time_parts[1]):02d}"
+
+            sched_js = f"""
+            (() => {{
+                const inp = document.querySelector('input[placeholder="Chọn thời điểm"]');
+                if (inp) inp.click();
+            }})()
+            """
+            client.eval(sched_js)
+            time.sleep(0.8)
+
+            pick_js = f"""
+            (() => {{
+                const dropdown = document.querySelector('.ant-picker-dropdown:not(.ant-picker-dropdown-hidden)');
+                if (!dropdown) return JSON.stringify({{ error: 'Dropdown không mở' }});
+
+                let targetCell = dropdown.querySelector(`td.ant-picker-cell[title="{target_date}"]`);
+                if (!targetCell) {{
+                    for (let i = 0; i < 3; i++) {{
+                        const nextBtn = dropdown.querySelector('button.ant-picker-header-next-btn') || dropdown.querySelector('.ant-picker-next-icon');
+                        if (nextBtn) nextBtn.click();
+                        targetCell = dropdown.querySelector(`td.ant-picker-cell[title="{target_date}"]`);
+                        if (targetCell) break;
+                    }}
+                }}
+                if (targetCell) {{
+                    const innerDate = targetCell.querySelector('.ant-picker-cell-inner') || targetCell;
+                    innerDate.click();
+                }}
+
+                const timeCols = Array.from(dropdown.querySelectorAll('ul.ant-picker-time-panel-column'));
+                if (timeCols.length >= 2) {{
+                    const hourCol = timeCols[0];
+                    const minCol = timeCols[1];
+                    const hourLi = Array.from(hourCol.querySelectorAll('li')).find(li => li.innerText.trim() === "{target_hour}");
+                    if (hourLi) {{
+                        const innerH = hourLi.querySelector('.ant-picker-time-panel-cell-inner') || hourLi;
+                        innerH.click();
+                    }}
+                    const minLi = Array.from(minCol.querySelectorAll('li')).find(li => li.innerText.trim() === "{target_minute}");
+                    if (minLi) {{
+                        const innerM = minLi.querySelector('.ant-picker-time-panel-cell-inner') || minLi;
+                        innerM.click();
+                    }}
+                }}
+
+                const okBtn = dropdown.querySelector('button.ant-btn-primary') ||
+                              Array.from(dropdown.querySelectorAll('button')).find(b => b.innerText.trim() === 'OK');
+                if (okBtn) okBtn.click();
+                return JSON.stringify({{ success: true }});
+            }})()
+            """
+            client.eval(pick_js)
+            time.sleep(1.0)
+
+    # 8. Hoàn tất hoặc Đăng video
+    if not auto_publish:
+        log("⏸️ Đã nạp video, gắn nhãn sản phẩm, giữ nguyên tab để kiểm tra!")
+        return {
+            "success": True,
+            "mode": "ready_to_publish",
+            "message": f"Đã chuẩn bị video trên {browser_name} thành công (chờ duyệt)!",
+            "products_count": target_count
+        }
+
+    log(f"🚀 Đang bấm 'Đăng video' trên {browser_name} (chạy ngầm)...")
+    client.eval("""
+    (() => {
+        const btns = Array.from(document.querySelectorAll('button')).filter(b => (b.innerText||'').trim() === 'Đăng video' && b.offsetWidth > 0);
+        if (btns.length > 0) {
+            const b = btns[btns.length - 1];
+            b.scrollIntoView({ behavior: 'instant', block: 'center' });
+            b.click();
+        }
+    })()
+    """)
+    time.sleep(1.5)
+
+    # Xác nhận modal nếu có (ví dụ: 'Xác nhận' || 'Đăng' || 'Đồng ý')
+    client.eval("""
+    (() => {
+        const confirmBtn = Array.from(document.querySelectorAll('.ant-modal button')).find(b => {
+            const t = (b.innerText || '').trim();
+            return t === 'Xác nhận' || t === 'Đăng' || t === 'Đồng ý';
+        });
+        if (confirmBtn) confirmBtn.click();
+    })()
+    """)
+
+    # Chờ Zalo xác nhận xuất bản video thành công (tối đa 35 giây)
+    log("⏳ Đang chờ Zalo Creator xác nhận xuất bản video...")
+    published = False
+    for wait_s in range(35):
+        time.sleep(1.0)
+        res_st_raw = client.eval("""
+        (() => {
+            const hasEditor = !!document.querySelector('.input-conteneditable, [contenteditable="true"]');
+            const hasTable = !!document.querySelector('table tbody tr');
+            const toast = document.querySelector('.ant-message, .ant-notification')?.innerText || '';
+            const confirmBtn = Array.from(document.querySelectorAll('.ant-modal button')).find(b => {
+                const t = (b.innerText || '').trim();
+                return t === 'Xác nhận' || t === 'Đăng' || t === 'Đồng ý';
+            });
+            if (confirmBtn) confirmBtn.click();
+            return JSON.stringify({ hasEditor, hasTable, toast });
+        })()
+        """)
+        try:
+            res_st = json.loads(res_st_raw) if res_st_raw and res_st_raw.startswith("{") else {}
+        except Exception:
+            res_st = {}
+
+        toast_msg = res_st.get("toast", "")
+        if toast_msg and "thất bại" in toast_msg.lower():
+            log(f"  ❌ Zalo báo lỗi: {toast_msg}")
+            break
+
+        if not res_st.get("hasEditor") and res_st.get("hasTable"):
+            published = True
+            log("  🎉 Trình soạn thảo đã đóng, video đã xuất hiện trong danh sách video Zalo!")
+            break
+
+        if toast_msg and ("thành công" in toast_msg.lower() or "đã tải lên" in toast_msg.lower()):
+            published = True
+            log(f"  🎉 Zalo thông báo: {toast_msg}")
+            break
+
+    if not published:
+        st_check = client.eval("!document.querySelector('.input-conteneditable, [contenteditable=\"true\"]')")
+        if st_check == "true":
+            published = True
+
+    if not published:
+        log("❌ [Zalo Video Native] Chưa nhận được xác nhận đăng thành công từ Zalo Creator sau 35s. Không ghi nhận thành công ảo!")
+        return {
+            "success": False,
+            "error": "Zalo Creator chưa xác nhận đăng video thành công sau 35 giây"
+        }
+
+    result_msg = f"Đã hẹn giờ đăng video lúc {schedule_time} với {target_count} nhãn sản phẩm thành công!" if schedule_time else f"Đã đăng video lên Zalo Creator qua {browser_name} với {target_count} nhãn sản phẩm thành công!"
+    record_zalo_post_history(brand_key or "", video_path, title, products, result_msg, schedule_time=schedule_time)
+    log(f"✅ [Zalo Video Native] {result_msg}")
+    return {
+        "success": True,
+        "mode": "scheduled" if schedule_time else "published",
+        "message": result_msg,
+        "products_count": target_count
+    }
+
+
 def upload_zalo_info_adspower(
     video_path: str,
     title: str = "",
@@ -1079,8 +2079,23 @@ def upload_zalo_info_adspower(
             else:
                 log(f"  ⚠️ Nén không thành công, tiếp tục dùng file gốc...")
 
+    bk_norm = str(brand_key or "").lower().strip()
+    if bk_norm in CHANNEL_NATIVE_BROWSERS:
+        native_app = CHANNEL_NATIVE_BROWSERS[bk_norm]
+        log(f"🌐 [Zalo Video] Kênh '{brand_key}' -> Tự động chuyển sang trình duyệt native '{native_app}' (Chạy ngầm hoàn toàn, không chiếm màn hình Chrome)...")
+        return upload_zalo_native_browser(
+            video_path=video_path,
+            title=title,
+            caption=caption,
+            tags=tags or [],
+            brand_key=brand_key,
+            browser_name=native_app,
+            log_cb=log,
+            auto_publish=auto_publish,
+            schedule_time=schedule_time
+        )
+
     if not adspower_id and brand_key:
-        bk_norm = str(brand_key).lower().strip()
         adspower_id = {
             "noi_that_dung_that": "k1grxqdq",
             "dung_roi_moi_noi": "k1gue5tx",
@@ -1170,7 +2185,7 @@ def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, 
 
     # Đọc cache Shopee nếu có
     cache = {}
-    cache_path = r"C:\Affiliate\shopee_product_cache.json"
+    cache_path = os.path.join(AFFILIATE_ROOT, "shopee_product_cache.json")
     if os.path.exists(cache_path):
         try:
             with open(cache_path, "r", encoding="utf-8") as cf:
@@ -1324,7 +2339,10 @@ def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, 
             target_img = os.path.join(folder_path, f"product_{idx}_hd.jpg")
             try:
                 import subprocess
-                cmd = [r"C:\Affiliate\python311\python.exe", r"C:\Affiliate\scrape_single_shopee_image.py", orig, target_img]
+                import sys
+                py_bin = sys.executable if sys.executable else ("python.exe" if sys.platform == "win32" else "python3")
+                scrape_script = os.path.join(AFFILIATE_ROOT, "scrape_single_shopee_image.py")
+                cmd = [py_bin, scrape_script, orig, target_img]
                 subprocess.run(cmd, capture_output=True, text=True, timeout=30, encoding="utf-8")
                 if os.path.exists(target_img) and os.path.getsize(target_img) > 5000:
                     img_path = target_img
@@ -1538,7 +2556,8 @@ def sync_zalo_products_from_csv(
             folder_path = raw_vp if os.path.isdir(raw_vp) else os.path.dirname(raw_vp)
         else:
             try:
-                with open(r"C:\Affiliate\post1\POST\config\brands.json", "r", encoding="utf-8") as bf:
+                brands_p = os.path.join(AFFILIATE_ROOT, "post1", "POST", "config", "brands.json")
+                with open(brands_p, "r", encoding="utf-8") as bf:
                     brands = json.load(bf)
                 fname = brands.get(brand_key, {}).get("folder", brand_key)
                 cand_list = [
@@ -1586,7 +2605,7 @@ def sync_zalo_products_from_csv(
 
 
 if __name__ == "__main__":
-    test_vid = r"C:\Affiliate\Nói Thật Dùng Thật\Video_việt_hóa\video đã đăng\đợt 9\012_Một vài bộ đồ\012_Một vài bộ đồ.mp4"
+    test_vid = os.path.join(AFFILIATE_ROOT, "Nói Thật Dùng Thật", "Video_việt_hóa", "video đã đăng", "đợt 9", "012_Một vài bộ đồ", "012_Một vài bộ đồ.mp4")
     res = upload_zalo_info_adspower(
         video_path=test_vid,
         title="Toàn Món Đồ Cực Xinh Cho Người Ở Một Mình! Bạn Thích Món Nào Nhất? 😍",
