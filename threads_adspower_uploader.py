@@ -290,7 +290,8 @@ async def _async_upload_threads_flow(
     expected_username: Optional[str] = None,
     brand_name: Optional[str] = None,
     brand_key: Optional[str] = None,
-    schedule_time: Optional[str] = None
+    schedule_time: Optional[str] = None,
+    state_ref: Optional[dict] = None
 ) -> Dict[str, Any]:
     log("  🌐 Đang mở trang Threads Web trên tab mới...")
     new_tab = requests.put(
@@ -298,6 +299,8 @@ async def _async_upload_threads_flow(
         timeout=10
     ).json()
     page_id = new_tab["id"]
+    if isinstance(state_ref, dict):
+        state_ref["page_id"] = page_id
     ws_url = new_tab.get("webSocketDebuggerUrl")
     if not ws_url:
         return {"success": False, "error": "Không thể lấy WebSocket debugger URL của tab Threads mới tạo!"}
@@ -557,7 +560,7 @@ async def _async_upload_threads_flow(
         log(f"  🚀 Đang chờ video sẵn sàng và bấm nút '{action_name}'...")
         post_clicked = False
         btn_coords = None
-        for i in range(60):
+        for i in range(120):
             btn_info = await client.eval('''(() => {
                 const btns = Array.from(document.querySelectorAll('[role="dialog"] div[role="button"], [role="dialog"] button'));
                 const p = btns.filter(b => {
@@ -595,7 +598,7 @@ async def _async_upload_threads_flow(
                 log(f"  ✓ Đã bấm '{btn_info.get('text', action_name)}' thành công!")
                 break
             elif btn_info and btn_info.get("disabled"):
-                if i % 5 == 0:
+                if i % 8 == 0:
                     log(f"  ⏳ Video đang xử lý trên Threads ({i}s)... Nút Đăng đang chờ sẵn sàng.")
             await asyncio.sleep(1)
 
@@ -604,29 +607,73 @@ async def _async_upload_threads_flow(
             requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{page_id}")
             return {"success": False, "error": "Không thể bấm nút Đăng trên Threads."}
 
-        # 7. CHỜ HOÀN TẤT TẢI LÊN (QUAN TRỌNG: Không đóng tab khi Threads đang upload video!)
+        # 7. CHỜ HOÀN TẤT TẢI LÊN (tránh quét toàn bộ feed gây lag Chrome & hỗ trợ cả UI Tiếng Việt/Anh)
         log("  ⏳ Đang tải video lên máy chủ Threads và xuất bản...")
         is_posted = False
         permalink = "https://www.threads.com/"
-        for sec in range(1, 100):
-            await asyncio.sleep(1)
+        closed_streak = 0
+        start_post_wait = time.time()
+        while time.time() - start_post_wait < 200:
+            await asyncio.sleep(2.0)
+            elapsed_post = int(time.time() - start_post_wait)
             try:
                 toast_data = await asyncio.wait_for(client.eval('''(() => {
-                    const toasts = Array.from(document.querySelectorAll('div, span, a')).filter(el => {
-                        const t = (el.innerText || '').trim();
-                        return t.includes('Đang đăng') || t.includes('Đã đăng') || t.includes('Xem') || t.includes('Lỗi');
-                    }).map(el => (el.innerText || '').trim());
-                    const viewLink = Array.from(document.querySelectorAll('a')).find(a => (a.innerText || '').includes('Xem'));
-                    return {
-                        isUploading: toasts.some(t => t.includes('Đang đăng')),
-                        isDone: toasts.some(t => t.includes('Đã đăng')),
-                        viewHref: viewLink ? viewLink.href : null
-                    };
-                })()'''), timeout=8.0)
+                    const dialog = document.querySelector('[role="dialog"]');
+                    const hasDialog = Boolean(dialog && dialog.getBoundingClientRect().width > 0);
+                    const overlays = Array.from(document.querySelectorAll('[role="status"], [role="alert"], [aria-live], body > div'));
+                    const toastNodes = [];
+                    for (const el of overlays) {
+                        if (el.closest('[role="main"]')) continue;
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) continue;
+                        if (el.tagName === 'DIV' && el.parentElement === document.body) {
+                            const fixedNodes = el.querySelectorAll('[role="status"], [role="alert"], [aria-live], a[href*="/post/"]');
+                            fixedNodes.forEach(fn => toastNodes.push(fn));
+                        } else {
+                            toastNodes.push(el);
+                        }
+                    }
+                    let viewHref = null;
+                    let isUploading = false;
+                    let isDone = false;
+                    let hasError = false;
+                    for (const node of toastNodes) {
+                        const txt = (node.textContent || '').trim();
+                        if (!txt || txt.length > 260) continue;
+                        const low = txt.toLowerCase();
+                        if (low.includes('đang đăng') || low.includes('posting') || low.includes('đang tải lên') || low.includes('uploading')) {
+                            isUploading = true;
+                        }
+                        if (low.includes('đã đăng') || low.includes('đã lên lịch') || low.includes('posted') || low.includes('scheduled') || low.includes('your thread has been')) {
+                            isDone = true;
+                        }
+                        if (low.includes('không thể đăng') || low.includes('something went wrong') || low.includes('failed to post')) {
+                            hasError = true;
+                        }
+                        if (node.tagName === 'A' && node.href && node.href.includes('/post/')) {
+                            const lt = low;
+                            if (lt === 'xem' || lt === 'view' || lt === 'view post') {
+                                viewHref = node.href;
+                            }
+                        } else if (isDone || isUploading) {
+                            const link = node.querySelector && node.querySelector('a[href*="/post/"]');
+                            if (link && link.href) viewHref = link.href;
+                        }
+                    }
+                    if (!viewHref && isDone) {
+                        const toastLink = Array.from(document.querySelectorAll('a[href*="/post/"]')).find(a => {
+                            if (a.closest('[role="main"]')) return false;
+                            const lt = (a.textContent || '').trim().toLowerCase();
+                            return lt === 'xem' || lt === 'view' || lt === 'view post';
+                        });
+                        if (toastLink) viewHref = toastLink.href;
+                    }
+                    return { hasDialog, isUploading, isDone, hasError, viewHref };
+                })()'''), timeout=10.0)
             except Exception:
                 toast_data = None
 
-            if toast_data:
+            if isinstance(toast_data, dict):
                 if toast_data.get("viewHref"):
                     permalink = toast_data["viewHref"]
                     is_posted = True
@@ -636,12 +683,25 @@ async def _async_upload_threads_flow(
                     is_posted = True
                     log("  ✅ Thông báo 'Đã đăng' thành công từ Threads!")
                     break
-                if toast_data.get("isUploading") and sec % 10 == 0:
-                    log(f"  ⏳ Video đang tải lên Threads... ({sec}s)")
+                if toast_data.get("hasError") and not toast_data.get("isUploading"):
+                    requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{page_id}")
+                    return {"success": False, "error": "Threads báo lỗi khi đăng video."}
+                if toast_data.get("isUploading"):
+                    closed_streak = 0
+                    if elapsed_post % 12 < 2:
+                        log(f"  ⏳ Video đang tải lên Threads... ({elapsed_post}s)")
+                elif not toast_data.get("hasDialog") and elapsed_post >= 8:
+                    closed_streak += 1
+                    if closed_streak >= 2:
+                        is_posted = True
+                        log("  ✓ Khung soạn bài Threads đã đóng hoàn tất -> Đã xuất bản thành công!")
+                        break
+                else:
+                    closed_streak = 0
             else:
-                if sec > 15:
+                if elapsed_post > 15:
                     try:
-                        has_dialog = await asyncio.wait_for(client.eval('Boolean(document.querySelector("[role=\\\"dialog\\\"]"))'), timeout=4.0)
+                        has_dialog = await asyncio.wait_for(client.eval('Boolean(document.querySelector("[role=\\\"dialog\\\"]"))'), timeout=5.0)
                         if not has_dialog:
                             is_posted = True
                             log("  ✓ Khung soạn bài Threads đã đóng hoàn tất -> Đã xuất bản thành công!")
@@ -679,6 +739,9 @@ async def _async_upload_threads_flow(
     # Đóng tab sau khi đã XÁC NHẬN đăng hoàn tất
     requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{page_id}")
     log("  🧹 Đã đóng tab upload Threads sau khi xuất bản hoàn tất.")
+
+    if not is_posted:
+        return {"success": False, "error": "Threads chưa xác nhận xuất bản xong video trong thời gian chờ (200s)."}
 
     return {
         "success": True,
@@ -725,6 +788,7 @@ def upload_threads_info_adspower(
 
     log(f"  ✓ Đã kết nối cổng CDP AdsPower: {cdp_port}. Bắt đầu Direct CDP...")
 
+    state_ref = {"page_id": None}
     try:
         coro = asyncio.wait_for(
             _async_upload_threads_flow(
@@ -736,9 +800,10 @@ def upload_threads_info_adspower(
                 expected_username=expected_username,
                 brand_name=brand_name,
                 brand_key=brand_key,
-                schedule_time=schedule_time
+                schedule_time=schedule_time,
+                state_ref=state_ref
             ),
-            timeout=240.0
+            timeout=360.0
         )
         try:
             loop = asyncio.get_event_loop()
@@ -750,9 +815,19 @@ def upload_threads_info_adspower(
         else:
             return asyncio.run(coro)
     except asyncio.TimeoutError:
-        log("  ⚠️ Hết thời gian chờ đăng Threads (Timeout 240s). Tự động đóng tab để tiếp tục các kênh khác.")
-        return {"success": False, "error": "Hết thời gian chờ đăng Threads (Timeout 240s)"}
+        if state_ref.get("page_id"):
+            try:
+                requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{state_ref['page_id']}", timeout=3)
+            except Exception:
+                pass
+        log("  ⚠️ Hết thời gian chờ đăng Threads (Timeout 360s). Tự động đóng tab để tiếp tục các kênh khác.")
+        return {"success": False, "error": "Hết thời gian chờ đăng Threads (Timeout 360s)"}
     except Exception as e_all:
+        if state_ref.get("page_id"):
+            try:
+                requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{state_ref['page_id']}", timeout=3)
+            except Exception:
+                pass
         log(f"  ❌ Lỗi khi đăng Threads qua AdsPower: {e_all}")
         return {"success": False, "error": str(e_all)}
 

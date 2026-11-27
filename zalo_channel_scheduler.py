@@ -807,7 +807,7 @@ class ZaloChannelScheduler:
                 self.message = "Đã dừng trước khi kết nối trình duyệt."
             return
 
-        native_browser = CHANNEL_NATIVE_BROWSERS.get(self.brand_key)
+        native_browser = CHANNEL_NATIVE_BROWSERS.get(self.brand_key) if sys.platform == "darwin" else None
         if native_browser:
             self.log(f"🌐 Kênh '{self.brand_key}' -> Chạy tự động bằng trình duyệt native '{native_browser}' (Chạy ngầm hoàn toàn, không chiếm màn hình Chrome)...")
             for i, item in enumerate(selected_videos, 1):

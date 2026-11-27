@@ -489,8 +489,12 @@ async def _async_upload_zalo_flow(
         # 4. Chờ video tải lên hoàn tất và Editor sẵn sàng
         log("  ⏳ Đang chờ video tải lên và hiển thị trên Zalo Video Creator...")
         upload_success = False
-        for sec in range(90):
+        sec = 0
+        max_base_wait = 120
+        max_upload_wait = 240
+        while sec < max_upload_wait:
             await asyncio.sleep(1.0)
+            sec += 1
             st = await c_vid.eval("""
             (() => {
                 const txt = document.body.innerText;
@@ -509,21 +513,27 @@ async def _async_upload_zalo_flow(
                 };
             })()
             """)
-            
-            if st.get("uploadTxt") and sec % 5 == 0:
+            if not isinstance(st, dict):
+                st = {}
+
+            is_still_uploading = bool(st.get("uploadTxt") or st.get("prog") or (st.get("modalDisp") not in (None, "none")))
+            if st.get("uploadTxt") and sec % 8 == 0:
                 log(f"    {st.get('uploadTxt')} (đã chờ {sec}s)...")
-                
+
             if st.get("hasEditor") and st.get("duration", 0) > 0 and sec >= 1:
                 upload_success = True
                 dur = st.get("duration")
                 mins = int(dur // 60)
                 secs = int(dur % 60)
                 log(f"    🎉 Video đã tải lên hoàn tất 100%! Thời lượng: {mins:02d}:{secs:02d}")
-                
+
                 # Đóng modal nạp file nếu vẫn còn hiển thị che phủ editor
                 if st.get("modalDisp") != "none":
                     await c_vid.eval("document.querySelector('.ant-modal-close')?.click()")
                     await asyncio.sleep(0.5)
+                break
+
+            if sec >= max_base_wait and not is_still_uploading:
                 break
         else:
             log("  ⚠️ Hết thời gian chờ thanh tiến trình, tiếp tục kiểm tra Editor...")
@@ -1480,6 +1490,12 @@ def upload_zalo_native_browser(
         else:
             print(msg)
 
+    if sys.platform != "darwin":
+        return {
+            "success": False,
+            "error": "Chế độ Zalo Native Browser hiện chỉ hỗ trợ macOS; trên Windows vui lòng dùng chế độ AdsPower."
+        }
+
     log(f"🚀 [Zalo Video Native] Bắt đầu tự động hóa ngầm trên trình duyệt '{browser_name}' cho kênh '{brand_key}'...")
     client = NativeZaloBrowserClient(browser_name)
 
@@ -2080,7 +2096,7 @@ def upload_zalo_info_adspower(
                 log(f"  ⚠️ Nén không thành công, tiếp tục dùng file gốc...")
 
     bk_norm = str(brand_key or "").lower().strip()
-    if bk_norm in CHANNEL_NATIVE_BROWSERS:
+    if sys.platform == "darwin" and bk_norm in CHANNEL_NATIVE_BROWSERS:
         native_app = CHANNEL_NATIVE_BROWSERS[bk_norm]
         log(f"🌐 [Zalo Video] Kênh '{brand_key}' -> Tự động chuyển sang trình duyệt native '{native_app}' (Chạy ngầm hoàn toàn, không chiếm màn hình Chrome)...")
         return upload_zalo_native_browser(
@@ -2094,6 +2110,8 @@ def upload_zalo_info_adspower(
             auto_publish=auto_publish,
             schedule_time=schedule_time
         )
+    elif sys.platform != "darwin" and bk_norm in CHANNEL_NATIVE_BROWSERS:
+        log(f"🪟 [Zalo Video Windows] Chuyển sang AdsPower CDP cho kênh '{brand_key}' (Profile: {adspower_id or 'mặc định'})...")
 
     if not adspower_id and brand_key:
         adspower_id = {

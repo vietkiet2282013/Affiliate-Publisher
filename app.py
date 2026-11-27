@@ -89353,7 +89353,9 @@ def generate_master_batch_custom_links():
 
 
 
-                if not clean_links:
+                # Chỉ tự quét Video chưa đăng khi CHƯA chọn video cụ thể (vpath trống),
+                # tránh lấy nhầm link của video khác đè lên video hiện tại
+                if not clean_links and not vpath:
 
 
 
@@ -99500,21 +99502,47 @@ def _batch_sort_key(batch_name: str):
     return (0, int(m.group(1)), batch_name) if m else (1, 999999, batch_name or "")
 
 
+def _find_channel_media_dir(channel_dir: str, kind: str) -> str:
+    """Tìm thư mục Video_douyin hoặc Video_việt_hóa (không phân biệt hoa/thường hoặc dấu gạch dưới)."""
+    if not os.path.isdir(channel_dir):
+        return ""
+    targets = (
+        {"video_douyin", "video douyin"}
+        if kind == "douyin"
+        else {"video_việt_hóa", "video việt hóa", "video_viet_hoa"}
+    )
+    try:
+        for entry in os.listdir(channel_dir):
+            if entry.lower() in targets:
+                cand = os.path.join(channel_dir, entry)
+                if os.path.isdir(cand):
+                    return cand
+    except OSError:
+        pass
+    return ""
+
+
 def _is_safe_douyin_video_path(abs_path: str) -> bool:
-    """Đảm bảo đường dẫn .mp4 nằm bên trong thư mục Video_douyin của AFFILIATE_ROOT."""
+    """Đảm bảo đường dẫn .mp4 nằm bên trong Video_douyin hoặc Video_việt_hóa của AFFILIATE_ROOT."""
     root_real = os.path.realpath(AFFILIATE_ROOT)
     target_real = os.path.realpath(abs_path)
     if not (target_real == root_real or target_real.startswith(root_real + os.sep)):
         return False
     if not target_real.lower().endswith(".mp4"):
         return False
-    rel_parts = os.path.relpath(target_real, root_real).split(os.sep)
-    return "Video_douyin" in rel_parts
+    rel_parts = [p.lower() for p in os.path.relpath(target_real, root_real).split(os.sep)]
+    allowed_roots = {"video_douyin", "video douyin", "video_việt_hóa", "video việt hóa", "video_viet_hoa"}
+    return any(p in allowed_roots for p in rel_parts)
 
 
-def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all", force_refresh: bool = False) -> dict:
-    """Quét và nhóm các video Douyin trùng nhau (theo fast MD5, vid: Douyin, và tiêu đề chuẩn hóa)."""
+def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all", force_refresh: bool = False, source_filter: str = "douyin") -> dict:
+    """Quét và nhóm các video trùng nhau trong Video_douyin và/hoặc Video_việt_hóa (theo MD5, vid: Douyin, và tiêu đề)."""
     from collections import defaultdict
+    src_mode = (source_filter or "douyin").strip().lower()
+    if src_mode not in ("douyin", "viet_hoa", "both"):
+        src_mode = "douyin"
+    scan_kinds = ["douyin", "viet_hoa"] if src_mode == "both" else [src_mode]
+
     cache_file = os.path.join(POST_DIR, "config", "douyin_dedup_cache.json")
     cache_entries = {}
     if not force_refresh and os.path.exists(cache_file):
@@ -99524,7 +99552,6 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
         except Exception:
             cache_entries = {}
 
-    # Thu thập danh sách thư mục kênh thực sự trên đĩa (tránh trùng chữ hoa/thường trên APFS macOS)
     channel_names = []
     seen_ch_keys = set()
     seen_ch_inodes = set()
@@ -99533,21 +99560,24 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
         cn = (raw_name or "").strip()
         if not cn:
             return
-        vd_cand = os.path.join(AFFILIATE_ROOT, cn, "Video_douyin")
-        if not os.path.isdir(vd_cand):
+        ch_dir = os.path.join(AFFILIATE_ROOT, cn)
+        if not os.path.isdir(ch_dir):
+            return
+        has_target = any(_find_channel_media_dir(ch_dir, k) for k in scan_kinds)
+        if not has_target:
             return
         try:
-            st_dir = os.stat(vd_cand)
+            st_dir = os.stat(ch_dir)
             ino_key = (st_dir.st_dev, st_dir.st_ino)
         except OSError:
             ino_key = None
-        low_key = os.path.normcase(os.path.realpath(vd_cand))
+        low_key = os.path.normcase(os.path.realpath(ch_dir))
         if (ino_key and ino_key in seen_ch_inodes) or (low_key in seen_ch_keys):
             return
         if ino_key:
             seen_ch_inodes.add(ino_key)
         seen_ch_keys.add(low_key)
-        channel_names.append(os.path.basename(os.path.dirname(os.path.realpath(vd_cand))))
+        channel_names.append(os.path.basename(os.path.realpath(ch_dir)))
 
     try:
         for entry in sorted(os.listdir(AFFILIATE_ROOT)):
@@ -99572,50 +99602,106 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
     new_cache = dict(cache_entries)
     cache_dirty = False
 
+    def _get_cached_fp(abs_path: str, size: int, mtime: float) -> dict:
+        nonlocal cache_dirty
+        rel_p = os.path.relpath(abs_path, AFFILIATE_ROOT).replace("\\", "/")
+        cached = cache_entries.get(rel_p)
+        if not force_refresh and cached and cached.get("size") == size and cached.get("mtime") == mtime:
+            return {"vid": cached.get("vid", ""), "fast_sig": cached.get("fast_sig", ""), "rel_p": rel_p}
+        fp = _extract_douyin_mp4_fingerprint(abs_path, size)
+        new_cache[rel_p] = {"size": size, "mtime": mtime, "vid": fp["vid"], "fast_sig": fp["fast_sig"]}
+        cache_dirty = True
+        return {"vid": fp["vid"], "fast_sig": fp["fast_sig"], "rel_p": rel_p}
+
     for ch in channel_names:
-        vd_root = os.path.join(AFFILIATE_ROOT, ch, "Video_douyin")
-        for root, _, files in os.walk(vd_root):
-            for fn in files:
-                if not fn.lower().endswith(".mp4") or fn.startswith("._"):
+        ch_root = os.path.join(AFFILIATE_ROOT, ch)
+        for kind in scan_kinds:
+            media_root = _find_channel_media_dir(ch_root, kind)
+            if not media_root:
+                continue
+            for root, _, files in os.walk(media_root):
+                mp4s = [fn for fn in files if fn.lower().endswith(".mp4") and not fn.startswith("._")]
+                if not mp4s:
                     continue
-                abs_p = os.path.join(root, fn)
-                try:
-                    st = os.stat(abs_p)
-                except OSError:
-                    continue
-                if st.st_size < 50 * 1024:
-                    continue
-                f_ino = (st.st_dev, st.st_ino)
-                if f_ino in seen_file_inodes:
-                    continue
-                seen_file_inodes.add(f_ino)
-                rel_p = os.path.relpath(abs_p, AFFILIATE_ROOT).replace("\\", "/")
-                cached = cache_entries.get(rel_p)
-                if not force_refresh and cached and cached.get("size") == st.st_size and cached.get("mtime") == st.st_mtime:
-                    vid = cached.get("vid", "")
-                    fast_sig = cached.get("fast_sig", "")
+
+                if kind == "viet_hoa":
+                    # Ghép <stem>.mp4 với <stem>_goc.mp4 trong cùng folder để không tự báo trùng với file _goc của chính nó
+                    goc_by_stem = {}
+                    main_mp4s = []
+                    for fn in mp4s:
+                        low = fn.lower()
+                        if low.endswith("_goc.mp4"):
+                            stem = fn[:-8].lower()
+                            goc_by_stem[stem] = fn
+                        else:
+                            main_mp4s.append(fn)
+                    target_list = []
+                    for fn in main_mp4s:
+                        stem = os.path.splitext(fn)[0].lower()
+                        target_list.append((fn, goc_by_stem.pop(stem, "")))
+                    for orphan_goc in goc_by_stem.values():
+                        target_list.append((orphan_goc, ""))
                 else:
-                    fp = _extract_douyin_mp4_fingerprint(abs_p, st.st_size)
+                    target_list = [(fn, "") for fn in mp4s]
+
+                for fn, companion_goc in target_list:
+                    abs_p = os.path.join(root, fn)
+                    try:
+                        st = os.stat(abs_p)
+                    except OSError:
+                        continue
+                    if st.st_size < 50 * 1024:
+                        continue
+                    f_ino = (st.st_dev, st.st_ino)
+                    if f_ino in seen_file_inodes:
+                        continue
+                    seen_file_inodes.add(f_ino)
+
+                    fp = _get_cached_fp(abs_p, st.st_size, st.st_mtime)
                     vid = fp["vid"]
                     fast_sig = fp["fast_sig"]
-                    new_cache[rel_p] = {"size": st.st_size, "mtime": st.st_mtime, "vid": vid, "fast_sig": fast_sig}
-                    cache_dirty = True
+                    rel_p = fp["rel_p"]
 
-                rel_sub = os.path.relpath(root, vd_root)
-                batch_name = "(gốc)" if rel_sub == "." else rel_sub.replace("\\", "/")
-                records.append({
-                    "channel": ch,
-                    "batch": batch_name,
-                    "filename": fn,
-                    "rel_path": rel_p,
-                    "size_bytes": st.st_size,
-                    "size_mb": round(st.st_size / (1024 * 1024), 2),
-                    "mtime": st.st_mtime,
-                    "mtime_str": datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M"),
-                    "vid": vid,
-                    "fast_sig": fast_sig,
-                    "title_keys": _normalize_douyin_title_keys(fn),
-                })
+                    # Nếu bản Việt hóa đã render mất tag vid:, lấy vid: từ file _goc.mp4 đi kèm trong cùng folder
+                    if kind == "viet_hoa" and not vid and companion_goc:
+                        goc_abs = os.path.join(root, companion_goc)
+                        try:
+                            st_g = os.stat(goc_abs)
+                            if st_g.st_size >= 50 * 1024:
+                                fp_g = _get_cached_fp(goc_abs, st_g.st_size, st_g.st_mtime)
+                                vid = fp_g["vid"] or vid
+                        except OSError:
+                            pass
+
+                    rel_sub = os.path.relpath(root, media_root)
+                    if kind == "viet_hoa":
+                        parts = [] if rel_sub == "." else rel_sub.replace("\\", "/").split("/")
+                        # Thư mục video thường là: Video chưa đăng / đợt 13 / 021_Ten_video -> rút batch gọn là "Video chưa đăng / đợt 13"
+                        if len(parts) >= 2 and os.path.splitext(fn)[0].lower() in parts[-1].lower():
+                            batch_parts = parts[:-1]
+                        else:
+                            batch_parts = parts
+                        batch_name = "(gốc)" if not batch_parts else " / ".join(batch_parts)
+                        loc_key = (ch.lower(), kind, ("" if rel_sub == "." else rel_sub.lower()))
+                    else:
+                        batch_name = "(gốc)" if rel_sub == "." else rel_sub.replace("\\", "/")
+                        loc_key = (ch.lower(), batch_name.lower())
+
+                    records.append({
+                        "channel": ch,
+                        "source": kind,
+                        "batch": batch_name,
+                        "loc_key": loc_key,
+                        "filename": fn,
+                        "rel_path": rel_p,
+                        "size_bytes": st.st_size,
+                        "size_mb": round(st.st_size / (1024 * 1024), 2),
+                        "mtime": st.st_mtime,
+                        "mtime_str": datetime.fromtimestamp(st.st_mtime).strftime("%d/%m/%Y %H:%M"),
+                        "vid": vid,
+                        "fast_sig": fast_sig,
+                        "title_keys": _normalize_douyin_title_keys(fn),
+                    })
 
     if cache_dirty:
         try:
@@ -99670,8 +99756,8 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
         if len(idxs) < 2:
             continue
         items = [records[i] for i in idxs]
-        # Bỏ qua nếu toàn bộ file nằm trong CÙNG 1 thư mục đợt của CÙNG 1 kênh (không check trùng trong cùng folder đợt)
-        distinct_locs = {(it["channel"].lower(), it["batch"].lower()) for it in items}
+        # Bỏ qua nếu toàn bộ file nằm trong CÙNG 1 vị trí (cùng đợt đối với Douyin hoặc cùng thư mục video đối với Việt hóa)
+        distinct_locs = {it["loc_key"] for it in items}
         if len(distinct_locs) < 2:
             continue
         if ch_filter_clean and not any(it["channel"].lower() == ch_filter_clean.lower() for it in items):
@@ -99703,6 +99789,7 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
                 cluster_reclaim += it["size_bytes"]
             formatted_items.append({
                 "channel": it["channel"],
+                "source": it.get("source", "douyin"),
                 "batch": it["batch"],
                 "filename": it["filename"],
                 "rel_path": it["rel_path"],
@@ -99733,6 +99820,7 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
     scanned_files_count = sum(1 for r in records if not ch_filter_clean or r["channel"].lower() == ch_filter_clean.lower())
     return {
         "success": True,
+        "source": src_mode,
         "channels": channel_names,
         "summary": {
             "total_channels": len(channel_names),
@@ -99753,8 +99841,9 @@ def api_douyin_duplicates():
     try:
         ch = request.args.get("channel", "")
         scope = request.args.get("scope", "all")
+        source = request.args.get("source", "douyin")
         refresh = request.args.get("refresh", "0") == "1"
-        res = _scan_douyin_duplicates(channel_filter=ch, scope_filter=scope, force_refresh=refresh)
+        res = _scan_douyin_duplicates(channel_filter=ch, scope_filter=scope, force_refresh=refresh, source_filter=source)
         return jsonify(res)
     except Exception as e:
         return jsonify({"success": False, "error": str(e), "message": str(e)}), 500

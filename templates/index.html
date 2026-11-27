@@ -124799,7 +124799,7 @@
             🔍 Kiểm Tra Trùng Video Douyin (Tất Cả Kênh)
           </h2>
           <div style="font-size:13px;color:#94a3b8;line-height:1.5;">
-            Tự động quét thư mục <code style="background:rgba(15,23,42,0.8);padding:2px 6px;border-radius:4px;color:#7dd3fc;">Video_douyin</code> của mọi kênh — phát hiện trùng theo <b>Douyin Video ID (vid:)</b> nhúng trong MP4, <b>MD5 nội dung file</b> và <b>tiêu đề chuẩn hóa</b> (cùng kênh giữa các đợt hoặc chéo giữa nhiều kênh).
+            Tự động quét thư mục <code style="background:rgba(15,23,42,0.8);padding:2px 6px;border-radius:4px;color:#7dd3fc;">Video_douyin</code> và/hoặc <code style="background:rgba(15,23,42,0.8);padding:2px 6px;border-radius:4px;color:#a7f3d0;">Video_việt_hóa</code> — phát hiện trùng theo <b>Douyin Video ID (vid:)</b>, <b>MD5 nội dung file</b> và <b>tiêu đề chuẩn hóa</b>.
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
@@ -124814,7 +124814,7 @@
 
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:18px;">
         <div style="background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.16);border-radius:12px;padding:14px 16px;">
-          <div style="font-size:12px;color:#94a3b8;margin-bottom:6px;">Tổng Kênh Có Video_douyin</div>
+          <div id="dupKpiChannelsLabel" style="font-size:12px;color:#94a3b8;margin-bottom:6px;">Tổng Kênh Đã Quét</div>
           <div id="dupKpiChannels" style="font-size:24px;font-weight:700;color:#f8fafc;">-</div>
         </div>
         <div style="background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.16);border-radius:12px;padding:14px 16px;">
@@ -124837,6 +124837,15 @@
       </div>
 
       <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px;padding:14px 16px;background:rgba(15,23,42,0.85);border:1px solid rgba(148,163,184,0.16);border-radius:12px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label for="dupFilterSource" style="font-size:13px;color:#cbd5e1;font-weight:600;">Nguồn check:</label>
+          <select id="dupFilterSource" onchange="onDouyinDupServerFilterChange()" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(16,185,129,0.45);border-radius:8px;padding:7px 11px;font-size:13px;font-weight:600;">
+            <option value="douyin">🎬 Video Douyin gốc (Video_douyin)</option>
+            <option value="viet_hoa">🎙️ Video Việt Hóa (Video_việt_hóa)</option>
+            <option value="both">🔀 Cả 2 (Douyin + Việt Hóa)</option>
+          </select>
+        </div>
+
         <div style="display:flex;align-items:center;gap:8px;">
           <label for="dupFilterChannel" style="font-size:13px;color:#cbd5e1;font-weight:600;">Kênh:</label>
           <select id="dupFilterChannel" onchange="onDouyinDupServerFilterChange()" style="background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.3);border-radius:8px;padding:7px 11px;font-size:13px;min-width:210px;">
@@ -139992,6 +140001,41 @@
 
     const channelOriginLinksUserCleared = {};
 
+    const _channelLastVideoPath = {};
+
+    function clearStaleChannelLinkState(brandKey) {
+      try {
+        channelOriginLinks[brandKey] = [];
+        channelOriginLinksUserCleared[brandKey] = false;
+        if (typeof renderOriginTags === "function") renderOriginTags(brandKey);
+        const origInput = document.getElementById("origin_tag_input_" + brandKey);
+        if (origInput) origInput.value = "";
+        const origStatus = document.getElementById("origin_links_status_" + brandKey);
+        if (origStatus) { origStatus.innerHTML = ""; origStatus.style.display = "none"; }
+
+        if (typeof channelAffiliateLinks !== "undefined") channelAffiliateLinks[brandKey] = [];
+        if (typeof renderExcelTags === "function") renderExcelTags(brandKey);
+        if (typeof channelCustomLinks !== "undefined") channelCustomLinks[brandKey] = [];
+        if (typeof renderCustomLinkTags === "function") renderCustomLinkTags(brandKey);
+
+        const eInput = document.getElementById("excel_" + brandKey);
+        if (eInput) eInput.value = "";
+        const eSelect = document.getElementById("select_excel_" + brandKey);
+        if (eSelect) eSelect.value = "";
+        const prBox = document.getElementById("excel_preview_" + brandKey);
+        if (prBox) prBox.innerHTML = "";
+        const customBox = document.getElementById("batch_custom_preview_" + brandKey);
+        if (customBox) { customBox.innerHTML = ""; customBox.style.display = "none"; }
+
+        if (typeof _channelAiDetectedProducts !== "undefined") _channelAiDetectedProducts[brandKey] = [];
+        if (typeof _channelMatchedAffiliate !== "undefined") _channelMatchedAffiliate[brandKey] = [];
+        localStorage.removeItem("batch_custom_links_" + brandKey);
+        if (typeof updateMasterShopeeBatchCount === "function") updateMasterShopeeBatchCount();
+      } catch (eClear) {
+        console.warn("clearStaleChannelLinkState error:", eClear);
+      }
+    }
+
 
 
 
@@ -146188,6 +146232,91 @@
           btn.innerHTML = origBtn;
         }
       }
+    }
+
+    function applyDistributedChannelToUI(ch) {
+      if (!ch || !ch.brand_key) return;
+      const bkey = ch.brand_key;
+      const tagLines = Array.isArray(ch.tag_lines) ? ch.tag_lines : [];
+
+      if (typeof channelAffiliateLinks !== "undefined") {
+        channelAffiliateLinks[bkey] = [...tagLines];
+        if (typeof renderExcelTags === "function") renderExcelTags(bkey);
+      }
+
+      if (Array.isArray(ch.custom_links) && typeof channelCustomLinks !== "undefined") {
+        channelCustomLinks[bkey] = [...ch.custom_links];
+        if (typeof renderCustomLinkTags === "function") renderCustomLinkTags(bkey);
+      } else if (Array.isArray(ch.products) && ch.products.length > 0 && typeof channelCustomLinks !== "undefined") {
+        channelCustomLinks[bkey] = ch.products;
+        if (typeof renderCustomLinkTags === "function") renderCustomLinkTags(bkey);
+      }
+
+      const exTextarea = document.getElementById("excel_" + bkey);
+      const valStr = tagLines.length > 0 ? tagLines.join("\n") : (ch.csv_path || "");
+      if (exTextarea && valStr) {
+        const origDescriptor = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+        if (origDescriptor && origDescriptor.set) {
+          origDescriptor.set.call(exTextarea, valStr);
+        } else {
+          exTextarea.value = valStr;
+        }
+        if (typeof autoResizeTextarea === "function") autoResizeTextarea(exTextarea);
+        if (typeof previewChannelExcel === "function") previewChannelExcel(bkey);
+      }
+
+      const exSelect = document.getElementById("select_excel_" + bkey);
+      if (exSelect && ch.csv_path) {
+        let optFound = false;
+        for (let i = 0; i < exSelect.options.length; i++) {
+          if (exSelect.options[i].value === ch.csv_path) {
+            exSelect.selectedIndex = i;
+            optFound = true;
+            break;
+          }
+        }
+        if (!optFound) {
+          const newOpt = document.createElement("option");
+          newOpt.value = ch.csv_path;
+          newOpt.textContent = `⚡ [Folder Video] AffiliateBatchCustomLinks.csv`;
+          exSelect.insertBefore(newOpt, exSelect.firstChild ? exSelect.firstChild.nextSibling : null);
+          exSelect.value = ch.csv_path;
+        }
+      }
+
+      const countEl = document.getElementById("excel_count_" + bkey);
+      if (countEl) {
+        countEl.innerHTML = `<span style="color:#34d399;font-weight:600;">✅ Đã nạp ${ch.count || tagLines.length} link custom</span>`;
+      }
+
+      if (typeof updateChannelAiReadyState === "function") updateChannelAiReadyState(bkey);
+      if (typeof debouncedSaveDraft === "function") debouncedSaveDraft(bkey);
+    }
+
+    async function hydrateChannelLinksFromFolder(brandKey, videoPath) {
+      if (!brandKey || !videoPath) return "";
+      try {
+        const res = await fetch("/api/load_folder_link_file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ brand_key: brandKey, video_path: videoPath })
+      });
+        if (!res.ok) return "";
+        const d = await res.json();
+        if (d && d.success && ((d.tag_lines && d.tag_lines.length > 0) || d.file_path)) {
+          applyDistributedChannelToUI({
+            brand_key: brandKey,
+            csv_path: d.file_path || "",
+            tag_lines: d.tag_lines || [],
+            count: d.count || 0,
+            products: d.products || []
+        });
+          return (document.getElementById("excel_" + brandKey)?.value || "").trim();
+        }
+      } catch (e) {
+        console.warn("hydrateChannelLinksFromFolder:", e);
+      }
+      return "";
     }
 
     function triggerMasterCsvUpload() {
@@ -157492,6 +157621,15 @@ function onBatchScheduleToggleChange(isChecked) {
 
 
       const val = input ? input.value.trim() : "";
+
+      const normVid = (p) => String(p || "").trim().replace(/\\/g, "/").toLowerCase();
+      const prevVid = _channelLastVideoPath[brandKey] || "";
+      if (prevVid && val && normVid(prevVid) !== normVid(val)) {
+        clearStaleChannelLinkState(brandKey);
+      }
+      if (val) {
+        _channelLastVideoPath[brandKey] = val;
+      }
 
 
 
@@ -178188,6 +178326,10 @@ ${origRowHtml}
 
       let excelPath = (excelInput?.value || "").trim();
 
+      if (!excelPath && videoPath) {
+        excelPath = await hydrateChannelLinksFromFolder(brandKey, videoPath);
+      }
+
       if (!excelPath) {
 
         if (isStrict) {
@@ -180173,7 +180315,7 @@ ${origRowHtml}
 
 
 
-      BRANDS_LIST.forEach(b => {
+      for (const b of BRANDS_LIST) {
 
 
 
@@ -180190,7 +180332,7 @@ ${origRowHtml}
 
 
         const brandKey = b.key;
-        if (targetSet && !targetSet.has(brandKey)) return;
+        if (targetSet && !targetSet.has(brandKey)) continue;
 
 
 
@@ -180222,7 +180364,7 @@ ${origRowHtml}
 
 
 
-        if (!videoPath) return;
+        if (!videoPath) continue;
 
 
 
@@ -180255,6 +180397,9 @@ ${origRowHtml}
 
 
         let excelPath = (document.getElementById("excel_" + brandKey)?.value || "").trim();
+        if (!excelPath) {
+          excelPath = await hydrateChannelLinksFromFolder(brandKey, videoPath);
+        }
 
 
 
@@ -180554,9 +180699,9 @@ ${origRowHtml}
 
             // Kênh đang BẬT công tắc 'Chặn khi thiếu': KHÔNG ĐƯỢC PHÉP ĐĂNG
 
-            incompleteChannels.push({ brandKey: brandKey, name: b.name, missing: missing });
+            incompleteChannels.push({ brandKey: brandKey, brandName: b.name, name: b.name, missing: missing });
 
-            return;
+            continue;
 
           } else {
 
@@ -180994,7 +181139,7 @@ ${origRowHtml}
 
 
 
-      });
+      }
 
 
 
@@ -188587,7 +188732,16 @@ ${origRowHtml}
               }
             }
           } else {
-            setFullAutoStep(3, `[Kênh ${curIdx}/${totalChannels}] ${b.name}: Đã xong thiết lập cho kênh!`);
+            if ((!channelOriginLinks[b.key] || channelOriginLinks[b.key].length === 0) && typeof _channelMatchedAffiliate !== "undefined" && Array.isArray(_channelMatchedAffiliate[b.key])) {
+              const aiFallbackLinks = _channelMatchedAffiliate[b.key]
+                .map(m => m && (m.orig_url || m.link || ""))
+                .filter(u => u && (u.startsWith("http://") || u.startsWith("https://")));
+              if (aiFallbackLinks.length > 0) {
+                channelOriginLinks[b.key] = aiFallbackLinks.slice(0, 4);
+                if (typeof renderOriginTags === "function") renderOriginTags(b.key);
+              }
+            }
+            setFullAutoStep(3, `[Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee mới — đã giữ đúng link riêng của video (tránh lấy nhầm link video cũ).`);
           }
 
           try {
@@ -188711,10 +188865,21 @@ ${origRowHtml}
         checkFullAutoAborted();
         setFullAutoStep(7, "Đang tự động nạp file CSV Shopee tổng & chia link cho từng kênh...");
 
+        const distChannelsState = {};
+        activeBrands.forEach(b => {
+          const vEl = document.getElementById("video_" + b.key);
+          let vp = vEl ? vEl.value.trim() : "";
+          if (!vp) {
+            const vSel = document.getElementById("select_video_" + b.key);
+            if (vSel && vSel.value) vp = vSel.value.trim();
+          }
+          distChannelsState[b.key] = { video_path: vp };
+        });
+
         const distRes = await fetch("/api/distribute_master_custom_links", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ file_path: downloadedCsvPath }),
+          body: JSON.stringify({ file_path: downloadedCsvPath, channels_state: distChannelsState }),
           signal: window._fullAutoAbortController.signal
         });
         checkFullAutoAborted();
@@ -188723,17 +188888,27 @@ ${origRowHtml}
           throw new Error(distData.message || "Lỗi nạp file CSV Shopee tổng!");
         }
 
-        if (distData.channels && typeof distData.channels === "object") {
+        if (Array.isArray(distData.distributed_channels) && distData.distributed_channels.length > 0) {
+          distData.distributed_channels.forEach(ch => {
+            applyDistributedChannelToUI(ch);
+          });
+        } else if (distData.channels && typeof distData.channels === "object") {
           Object.keys(distData.channels).forEach(bk => {
             const cInfo = distData.channels[bk];
-            if (cInfo.custom_links && Array.isArray(cInfo.custom_links)) {
-              channelCustomLinks[bk] = [...cInfo.custom_links];
-              if (typeof renderCustomLinkTags === "function") renderCustomLinkTags(bk);
-            }
+            applyDistributedChannelToUI({
+              brand_key: bk,
+              csv_path: cInfo.csv_path || "",
+              tag_lines: cInfo.tag_lines || [],
+              custom_links: cInfo.custom_links || [],
+              count: cInfo.count || (cInfo.custom_links ? cInfo.custom_links.length : 0)
+            });
           });
-          if (typeof updateMasterShopeeBatchCount === "function") updateMasterShopeeBatchCount();
         }
-        setFullAutoStep(7, `✅ Đã nạp & phân bổ link Shopee thành công cho ${distData.channels_count || activeBrands.length} kênh!`);
+        if (typeof updateMasterReadyCount === "function") updateMasterReadyCount();
+        if (typeof updateMasterShopeeBatchCount === "function") updateMasterShopeeBatchCount();
+
+        const appliedCount = distData.total_channels || (distData.distributed_channels ? distData.distributed_channels.length : 0) || distData.channels_count || activeBrands.length;
+        setFullAutoStep(7, `✅ Đã nạp & phân bổ link Shopee thành công cho ${appliedCount} kênh!`);
         await sleepWithAbort(1500);
 
         // ═════════════════════════════════════════════════════════════════════
@@ -293045,13 +293220,16 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
     };
 
     window.fetchDouyinDuplicates = async function (forceRefresh) {
+      const reqSeq = (window._douyinDupReqSeq = (window._douyinDupReqSeq || 0) + 1);
       const refreshBtn = document.getElementById('dupRefreshBtn');
       const statusEl = document.getElementById('dupScanStatus');
       const listEl = document.getElementById('douyinDupList');
       const channelSel = document.getElementById('dupFilterChannel');
       const scopeSel = document.getElementById('dupFilterScope');
+      const sourceSel = document.getElementById('dupFilterSource');
       const channel = channelSel ? channelSel.value : 'ALL';
       const scope = scopeSel ? scopeSel.value : 'all';
+      const source = sourceSel ? sourceSel.value : 'douyin';
 
       if (refreshBtn) {
         refreshBtn.disabled = true;
@@ -293059,17 +293237,19 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
       }
       if (statusEl) statusEl.textContent = 'Đang quét ổ đĩa...';
       if (listEl && !window._douyinDupLoaded) {
-        listEl.innerHTML = '<div style="padding:36px;text-align:center;color:#94a3b8;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.18);border-radius:12px;">⏳ Đang quét Video_douyin các kênh (lần đầu đọc header MP4 có thể mất vài giây)...</div>';
+        listEl.innerHTML = '<div style="padding:36px;text-align:center;color:#94a3b8;background:rgba(15,23,42,0.65);border:1px solid rgba(148,163,184,0.18);border-radius:12px;">⏳ Đang quét video các kênh (lần đầu đọc header MP4 có thể mất vài giây)...</div>';
       }
 
       try {
         const qs = new URLSearchParams({
           channel: channel || 'ALL',
           scope: scope || 'all',
+          source: source || 'douyin',
           refresh: forceRefresh ? '1' : '0'
         });
         const res = await fetch('/api/douyin/duplicates?' + qs.toString());
         const data = await res.json();
+        if (reqSeq !== window._douyinDupReqSeq) return;
         if (!res.ok || !data.success) {
           throw new Error((data && data.error) || ('HTTP ' + res.status));
         }
@@ -293087,6 +293267,12 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
         const elReclaim = document.getElementById('dupKpiReclaimMb');
 
         if (elChannels) elChannels.textContent = s.total_channels ?? 0;
+        const elChLbl = document.getElementById('dupKpiChannelsLabel');
+        if (elChLbl) {
+          elChLbl.textContent = source === 'viet_hoa'
+            ? 'Tổng Kênh Có Video_việt_hóa'
+            : (source === 'both' ? 'Tổng Kênh (Douyin + Việt Hóa)' : 'Tổng Kênh Có Video_douyin');
+        }
         if (elFiles) elFiles.textContent = s.total_files ?? 0;
         if (elClusters) elClusters.textContent = s.total_clusters ?? 0;
         if (elBreakdown) {
@@ -293206,11 +293392,16 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
             ? '<button type="button" data-action="delete" data-cluster="' + cIdx + '" data-item="' + iIdx + '" style="padding:5px 9px;border-radius:7px;border:1px solid rgba(148,163,184,0.28);background:transparent;color:#94a3b8;font-size:12px;cursor:pointer;" title="Vẫn xóa file gốc này nếu muốn">🗑️ Xóa</button>'
             : '<button type="button" data-action="delete" data-cluster="' + cIdx + '" data-item="' + iIdx + '" style="padding:5px 9px;border-radius:7px;border:1px solid rgba(244,63,94,0.45);background:rgba(244,63,94,0.2);color:#fecdd3;font-size:12px;font-weight:600;cursor:pointer;">🗑️ Xóa bản dư</button>';
 
+          const srcBadge = it.source === 'viet_hoa'
+            ? '<span style="padding:2px 6px;border-radius:5px;background:rgba(16,185,129,0.18);border:1px solid rgba(16,185,129,0.4);color:#6ee7b7;font-size:10.5px;font-weight:700;">Việt Hóa</span>'
+            : '<span style="padding:2px 6px;border-radius:5px;background:rgba(56,189,248,0.14);border:1px solid rgba(56,189,248,0.35);color:#7dd3fc;font-size:10.5px;font-weight:700;">Douyin</span>';
+
           return (
             '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:10px 12px;border-radius:9px;background:' + (it.recommended_keep ? 'rgba(6,78,59,0.12)' : 'rgba(15,23,42,0.75)') + ';border:1px solid ' + (it.recommended_keep ? 'rgba(16,185,129,0.25)' : 'rgba(148,163,184,0.15)') + ';">' +
               '<div style="display:flex;flex-direction:column;gap:4px;min-width:260px;flex:1;">' +
                 '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;">' +
                   keepBadge +
+                  srcBadge +
                   '<span style="font-size:12px;font-weight:700;color:#7dd3fc;">' + dupEsc(it.channel) + '</span>' +
                   '<span style="padding:2px 7px;border-radius:5px;background:rgba(30,41,59,0.95);color:#fde68a;font-size:11px;font-weight:600;">' + dupEsc(it.batch) + '</span>' +
                   '<span style="font-size:12px;color:#94a3b8;">' + dupEsc(it.size_mb) + ' MB · ' + dupEsc(it.mtime_str) + '</span>' +

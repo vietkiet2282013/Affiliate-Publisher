@@ -50,6 +50,183 @@ except ImportError:
     ensure_instance_running = lambda inst: (False, 50325)
 
 
+def _probe_instagram_share_state(page) -> Dict[str, Any]:
+    """Kiểm tra an toàn trạng thái hộp thoại Instagram sau khi bấm Chia sẻ/Lên lịch."""
+    try:
+        res = page.evaluate('''() => {
+            const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(d => {
+                const r = d.getBoundingClientRect();
+                const st = window.getComputedStyle(d);
+                return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+            });
+
+            const uploadDialogs = [];
+            for (const d of dialogs) {
+                const txt = (d.innerText || '').toLowerCase();
+                const hasComposer = !!d.querySelector('input[type="file"], div[role="textbox"][contenteditable="true"], div[aria-label*="chú thích" i], div[aria-label*="caption" i]');
+                const isDmShare = (txt.includes('tìm kiếm') || txt.includes('search'))
+                    && (txt.includes('soạn tin nhắn') || txt.includes('write a message') || txt.includes('gửi') || txt.includes('send'))
+                    && !hasComposer
+                    && !txt.includes('chia sẻ thước phim')
+                    && !txt.includes('reel has been shared');
+                if (!isDmShare) {
+                    uploadDialogs.push(d);
+                }
+            }
+
+            if (uploadDialogs.length === 0) {
+                return {
+                    dialogCount: 0,
+                    confirmed: false,
+                    isUploading: false,
+                    hasComposer: false,
+                    hasDoneBtn: false,
+                    errorText: '',
+                    postHref: ''
+                };
+            }
+
+            const confirmPhrases = [
+                'đã chia sẻ thước phim',
+                'đã chia sẻ thước phim của bạn',
+                'đã lên lịch cho thước phim',
+                'đã lên lịch cho thước phim của bạn',
+                'đã lên lịch bài viết',
+                'đã chia sẻ bài viết',
+                'your reel has been shared',
+                'your reel has been scheduled',
+                'reel has been shared',
+                'your post has been shared',
+                'post shared'
+            ];
+            const uploadingPhrases = [
+                'đang chia sẻ',
+                'đang lên lịch',
+                'đang tải lên',
+                'sharing',
+                'scheduling',
+                'uploading',
+                'processing'
+            ];
+            const errorPhrases = [
+                'không thể chia sẻ',
+                'đã xảy ra lỗi',
+                'vui lòng thử lại',
+                'something went wrong',
+                "couldn't share",
+                'could not share',
+                "couldn't post",
+                'try again later'
+            ];
+
+            let confirmed = false;
+            let isUploading = false;
+            let hasComposer = false;
+            let hasDoneBtn = false;
+            let errorText = '';
+            let postHref = '';
+
+            for (const d of uploadDialogs) {
+                const rawTxt = (d.innerText || '').trim();
+                const lowTxt = rawTxt.toLowerCase();
+
+                if (d.querySelector('div[role="textbox"][contenteditable="true"], div[aria-label*="chú thích" i], div[aria-label*="caption" i]')) {
+                    hasComposer = true;
+                }
+
+                const linkEl = Array.from(d.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]')).find(a => {
+                    const r = a.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+                if (linkEl) {
+                    const href = linkEl.getAttribute('href') || '';
+                    if (href) postHref = href;
+                }
+
+                const uploadingMatch = uploadingPhrases.some(p => lowTxt.includes(p)) || !!d.querySelector('[role="progressbar"]');
+                const confirmMatch = confirmPhrases.some(p => lowTxt.includes(p));
+
+                const dRect = d.getBoundingClientRect();
+                const doneCandidates = Array.from(d.querySelectorAll('div[role="button"], button, a, span, div[tabindex="0"]')).filter(el => {
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) return false;
+                    const t = (el.innerText || '').trim().toLowerCase();
+                    if (t !== 'xong' && t !== 'done') return false;
+                    return (r.top - dRect.top) <= 180 || el.tagName === 'BUTTON' || el.getAttribute('role') === 'button';
+                });
+                if (doneCandidates.length > 0) {
+                    hasDoneBtn = true;
+                }
+
+                if (uploadingMatch && !confirmMatch) {
+                    isUploading = true;
+                }
+                if (confirmMatch || postHref || (hasDoneBtn && !uploadingMatch && !hasComposer)) {
+                    confirmed = true;
+                }
+                if (!confirmMatch && !uploadingMatch) {
+                    const errFound = errorPhrases.find(p => lowTxt.includes(p));
+                    if (errFound) {
+                        errorText = rawTxt.slice(0, 200);
+                    }
+                }
+            }
+
+            return {
+                dialogCount: uploadDialogs.length,
+                confirmed,
+                isUploading,
+                hasComposer,
+                hasDoneBtn,
+                errorText,
+                postHref
+            };
+        }''')
+        return res if isinstance(res, dict) else {}
+    except Exception:
+        return {}
+
+
+def _click_instagram_done_button(page) -> bool:
+    """Đóng popup 'Đã chia sẻ thước phim' trên Instagram bằng nút Xong/Done hoặc nút Đóng."""
+    try:
+        clicked = page.evaluate('''() => {
+            const dialogs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(d => {
+                const r = d.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+            });
+            for (const d of dialogs) {
+                const btns = Array.from(d.querySelectorAll('div[role="button"], button, a, div[tabindex="0"], span')).filter(el => {
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) return false;
+                    const t = (el.innerText || '').trim().toLowerCase();
+                    return t === 'xong' || t === 'done';
+                });
+                if (btns.length > 0) {
+                    const target = btns[0].closest('div[role="button"], button, a, div[tabindex="0"]') || btns[0];
+                    target.click();
+                    return true;
+                }
+                const closeBtn = d.querySelector('[aria-label="Đóng"], [aria-label="Close"], svg[aria-label="Đóng"], svg[aria-label="Close"]');
+                if (closeBtn) {
+                    const target = closeBtn.closest('div[role="button"], button') || closeBtn;
+                    target.click();
+                    return true;
+                }
+            }
+            return false;
+        }''')
+        if clicked:
+            return True
+    except Exception:
+        pass
+    try:
+        page.keyboard.press("Escape")
+    except Exception:
+        pass
+    return False
+
+
 class AdsPowerManualPoster:
     def __init__(self, api_host: str = "127.0.0.1", api_port: int = 50325):
         self.base_url = f"http://{api_host}:{api_port}"
@@ -905,39 +1082,48 @@ class AdsPowerManualPoster:
         # 6. Chờ Instagram xử lý xong và hiện thông báo xác nhận thành công
         if progress_cb: progress_cb(82, f"⏳ [Instagram] Đang tải video lên và chờ xác nhận hoàn tất ({action_name})...")
         share_confirmed = False
+        prefetched_post_url = None
         start_wait = time.time()
-        while time.time() - start_wait < 90:
+        base_wait_sec = 180
+        max_upload_wait_sec = 300
+        last_hb_bucket = -1
+
+        while True:
+            elapsed = time.time() - start_wait
+            if elapsed >= max_upload_wait_sec:
+                break
             time.sleep(2.5)
             _dismiss_dm_share_popup()
-            try:
-                # Kiểm tra thông báo thành công
-                has_success = page.locator(
-                    'text="Đã chia sẻ thước phim", '
-                    'text="Đã chia sẻ thước phim của bạn.", '
-                    'text="Đã lên lịch cho thước phim", '
-                    'text="Đã lên lịch cho thước phim của bạn.", '
-                    'text="Đã lên lịch bài viết", '
-                    'text="Đã chia sẻ bài viết", '
-                    'text="Your reel has been shared.", '
-                    'text="Your reel has been scheduled.", '
-                    'text="Đã lên lịch", '
-                    'text="Đã chia sẻ"'
-                ).first.is_visible()
-                has_done_btn = page.locator(
-                    'div[role="dialog"] div[role="button"]:text-is("Xong"), '
-                    'div[role="dialog"] button:text-is("Xong"), '
-                    'div[role="dialog"] div[role="button"]:text-is("Done"), '
-                    'div[role="dialog"] button:text-is("Done")'
-                ).first.is_visible()
-                if has_success or has_done_btn:
-                    share_confirmed = True
-                    break
-                # Nếu dialog tạo bài viết đã đóng hẳn (không còn dialog nào mở) sau ít nhất 8s -> Instagram đã đăng & tự đóng modal
-                if time.time() - start_wait > 8 and page.locator('div[role="dialog"]').count() == 0:
-                    share_confirmed = True
-                    break
-            except Exception:
-                pass
+            state = _probe_instagram_share_state(page)
+            elapsed = time.time() - start_wait
+
+            if state.get("postHref"):
+                href_d = state["postHref"]
+                prefetched_post_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
+
+            if state.get("confirmed"):
+                share_confirmed = True
+                break
+
+            if state.get("errorText"):
+                _dismiss_dm_share_popup()
+                raise RuntimeError(f"Instagram báo lỗi khi đăng video: {state['errorText']}")
+
+            # Nếu dialog tạo bài viết đã đóng hẳn (không còn dialog nào mở) sau ít nhất 8s -> Instagram đã đăng & tự đóng modal
+            if elapsed > 8 and state.get("dialogCount") == 0:
+                share_confirmed = True
+                break
+
+            is_uploading = bool(state.get("isUploading"))
+            if elapsed >= base_wait_sec and not is_uploading:
+                break
+
+            hb_bucket = int(elapsed // 15)
+            if hb_bucket > last_hb_bucket and hb_bucket >= 1:
+                last_hb_bucket = hb_bucket
+                status_hint = "Đang tải video lên" if is_uploading else "Đang chờ xác nhận"
+                if progress_cb:
+                    progress_cb(82, f"⏳ [Instagram] {status_hint}... ({int(elapsed)}s)")
 
         if share_confirmed:
             if is_scheduled:
@@ -945,51 +1131,42 @@ class AdsPowerManualPoster:
             else:
                 if progress_cb: progress_cb(83, "🎉 [Instagram] Đã xác nhận: 'Đã chia sẻ thước phim của bạn' thành công!")
         else:
-            still_stuck_dialog = False
-            try:
-                still_stuck_dialog = page.locator('div[role="dialog"]').count() > 0
-            except Exception:
-                pass
-            if still_stuck_dialog:
-                _dismiss_dm_share_popup()
-                raise RuntimeError("Instagram chưa xác nhận đã chia sẻ video sau 90s (khung đăng vẫn bị kẹt mở). Đã dừng để tránh bình luận nhầm video cũ.")
-            if progress_cb: progress_cb(83, "ℹ️ [Instagram] Đã hoàn tất tải lên, tiếp tục tiến trình...")
+            final_state = _probe_instagram_share_state(page)
+            if final_state.get("confirmed"):
+                share_confirmed = True
+            else:
+                still_stuck_dialog = final_state.get("dialogCount", 0) > 0
+                if still_stuck_dialog:
+                    _dismiss_dm_share_popup()
+                    raise RuntimeError(f"Instagram chưa xác nhận đã chia sẻ video sau {int(time.time() - start_wait)}s (khung đăng vẫn bị kẹt mở). Đã dừng để tránh bình luận nhầm video cũ.")
+                if progress_cb: progress_cb(83, "ℹ️ [Instagram] Đã hoàn tất tải lên, tiếp tục tiến trình...")
 
         if is_scheduled:
             # Khi hẹn giờ, video chưa xuất bản trên bảng tin nên không comment ngay được
-            try:
-                page.keyboard.press("Escape")
-            except Exception:
-                pass
+            _click_instagram_done_button(page)
             return {"success": True, "url": "https://www.instagram.com/", "scheduled": True, "schedule_time": sched_label}
 
         # 7. Gửi bình luận link affiliate vào video vừa đăng (gắn link ở comment như đăng qua API)
-        post_full_url = None
+        post_full_url = prefetched_post_url
         cmt_posted_count = 0
         if comments:
             try:
                 if progress_cb: progress_cb(84, "💬 [Instagram] Đang mở bài viết để bình luận link affiliate...")
                 
                 # A. Kiểm tra xem trong dialog xác nhận có link trực tiếp tới bài viết không
-                try:
-                    dialog_el = page.locator('div[role="dialog"]').first
-                    post_link_el = dialog_el.locator('a[href*="/reel/"], a[href*="/p/"]').first
-                    if post_link_el.is_visible():
-                        href_d = post_link_el.get_attribute("href")
-                        if href_d:
-                            post_full_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
-                except Exception:
-                    pass
+                if not post_full_url:
+                    try:
+                        dialog_el = page.locator('div[role="dialog"]').first
+                        post_link_el = dialog_el.locator('a[href*="/reel/"], a[href*="/p/"]').first
+                        if post_link_el.is_visible():
+                            href_d = post_link_el.get_attribute("href")
+                            if href_d:
+                                post_full_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
+                    except Exception:
+                        pass
 
-                # B. Đóng dialog thành công nếu còn mở
-                try:
-                    done_el = page.locator('div[role="dialog"] div[role="button"]:has-text("Xong"), div[role="dialog"] button:has-text("Xong"), div[role="dialog"] span:has-text("Xong"), div[role="dialog"] [aria-label="Đóng"], div[role="dialog"] [aria-label="Close"]').first
-                    if done_el.is_visible():
-                        done_el.click(force=True)
-                    else:
-                        page.keyboard.press("Escape")
-                except Exception:
-                    page.keyboard.press("Escape")
+                # B. Đóng dialog thành công nếu còn mở (hỗ trợ cả div/span/a/button 'Xong' hoặc 'Done')
+                _click_instagram_done_button(page)
                 time.sleep(2)
 
                 # C. Nếu chưa có post_full_url, tìm username và vào trang cá nhân để lấy bài viết mới nhất
@@ -1011,7 +1188,7 @@ class AdsPowerManualPoster:
                     time.sleep(3)
 
                     # Tìm link bài viết / Reels đầu tiên trên trang cá nhân
-                    for attempt in range(4):
+                    for attempt in range(5):
                         reel_links = page.evaluate('''() => {
                             return Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]'))
                                 .map(a => a.href)
@@ -1020,8 +1197,8 @@ class AdsPowerManualPoster:
                         if reel_links and len(reel_links) > 0:
                             post_full_url = reel_links[0]
                             break
-                        time.sleep(2)
-                        if attempt == 1:
+                        time.sleep(2.5)
+                        if attempt in (1, 3):
                             page.reload(wait_until="domcontentloaded", timeout=25000)
 
                 # D. Điều hướng trực tiếp tới URL của Reel để bình luận

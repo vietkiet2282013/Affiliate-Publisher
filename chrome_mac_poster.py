@@ -25,6 +25,15 @@ except ImportError:
         def sanitize_caption_hashtags(text: str) -> str:
             return text
 
+try:
+    from adspower_manual_poster import _probe_instagram_share_state, _click_instagram_done_button
+except ImportError:
+    try:
+        from post1.adspower_manual_poster import _probe_instagram_share_state, _click_instagram_done_button
+    except ImportError:
+        _probe_instagram_share_state = None
+        _click_instagram_done_button = None
+
 CHROME_PROFILE_DIR = os.path.expanduser("~/Affiliate/chrome_yeudahombo")
 
 
@@ -431,40 +440,64 @@ def post_instagram_chrome(
             log(f"⏳ [Instagram Chrome] Đang tải lên và chờ xác nhận xuất bản ({action_name})...")
             share_confirmed = False
             start_wait = time.time()
+            base_wait_sec = 180
+            max_upload_wait_sec = 300
             post_url = None
-            while time.time() - start_wait < 90:
+            while time.time() - start_wait < max_upload_wait_sec:
                 time.sleep(2.5)
                 _dismiss_dm_share_popup()
-                try:
-                    dialog_el = page.locator('div[role="dialog"]').first
-                    post_link_el = dialog_el.locator('a[href*="/reel/"], a[href*="/p/"]').first
-                    if post_link_el.is_visible():
-                        href_d = post_link_el.get_attribute("href")
-                        if href_d:
-                            post_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
+                elapsed = time.time() - start_wait
+                if _probe_instagram_share_state is not None:
+                    state = _probe_instagram_share_state(page)
+                    if state.get("postHref"):
+                        href_d = state["postHref"]
+                        post_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
+                    if state.get("confirmed"):
+                        share_confirmed = True
+                        break
+                    if state.get("errorText"):
+                        browser.close()
+                        return {"success": False, "error": f"Instagram báo lỗi: {state['errorText']}"}
+                    if elapsed > 8 and state.get("dialogCount") == 0:
+                        share_confirmed = True
+                        break
+                    if elapsed >= base_wait_sec and not state.get("isUploading"):
+                        break
+                else:
+                    try:
+                        dialog_el = page.locator('div[role="dialog"]').first
+                        post_link_el = dialog_el.locator('a[href*="/reel/"], a[href*="/p/"]').first
+                        if post_link_el.is_visible():
+                            href_d = post_link_el.get_attribute("href")
+                            if href_d:
+                                post_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
+                                share_confirmed = True
+                                break
+                        has_success = page.locator(
+                            'text="Đã chia sẻ thước phim", '
+                            'text="Đã chia sẻ thước phim của bạn.", '
+                            'text="Đã lên lịch cho thước phim", '
+                            'text="Đã lên lịch cho thước phim của bạn.", '
+                            'text="Đã lên lịch bài viết", '
+                            'text="Đã chia sẻ bài viết", '
+                            'text="Your reel has been shared.", '
+                            'text="Your reel has been scheduled.", '
+                            'text="Đã lên lịch", '
+                            'text="Đã chia sẻ"'
+                        ).first.is_visible()
+                        has_done = page.locator('div[role="dialog"] div[role="button"]:text-is("Xong"), div[role="dialog"] button:text-is("Xong"), div[role="dialog"] div[role="button"]:text-is("Done"), div[role="dialog"] button:text-is("Done")').first.is_visible()
+                        if has_success or has_done:
                             share_confirmed = True
                             break
-                    has_success = page.locator(
-                        'text="Đã chia sẻ thước phim", '
-                        'text="Đã chia sẻ thước phim của bạn.", '
-                        'text="Đã lên lịch cho thước phim", '
-                        'text="Đã lên lịch cho thước phim của bạn.", '
-                        'text="Đã lên lịch bài viết", '
-                        'text="Đã chia sẻ bài viết", '
-                        'text="Your reel has been shared.", '
-                        'text="Your reel has been scheduled.", '
-                        'text="Đã lên lịch", '
-                        'text="Đã chia sẻ"'
-                    ).first.is_visible()
-                    has_done = page.locator('div[role="dialog"] div[role="button"]:text-is("Xong"), div[role="dialog"] button:text-is("Xong"), div[role="dialog"] div[role="button"]:text-is("Done"), div[role="dialog"] button:text-is("Done")').first.is_visible()
-                    if has_success or has_done:
-                        share_confirmed = True
-                        break
-                    if time.time() - start_wait > 8 and page.locator('div[role="dialog"]').count() == 0:
-                        share_confirmed = True
-                        break
-                except Exception:
-                    pass
+                        if elapsed > 8 and page.locator('div[role="dialog"]').count() == 0:
+                            share_confirmed = True
+                            break
+                    except Exception:
+                        pass
+
+            if not share_confirmed:
+                browser.close()
+                return {"success": False, "error": f"Instagram chưa xác nhận đã chia sẻ video sau {int(time.time() - start_wait)}s."}
 
             if is_scheduled:
                 log(f"🎉 [Instagram Chrome] Đã lên lịch thước phim thành công vào lúc {sched_label}!")
@@ -477,14 +510,17 @@ def post_instagram_chrome(
             if comments:
                 log("💬 [Instagram Chrome] Đang mở bài viết để bình luận link affiliate...")
                 # Đóng modal thành công nếu còn mở
-                try:
-                    done_el = page.locator('div[role="dialog"] div[role="button"]:has-text("Xong"), div[role="dialog"] button:has-text("Xong"), div[role="dialog"] [aria-label="Đóng"], div[role="dialog"] [aria-label="Close"]').first
-                    if done_el.is_visible():
-                        done_el.click(force=True)
-                    else:
+                if _click_instagram_done_button is not None:
+                    _click_instagram_done_button(page)
+                else:
+                    try:
+                        done_el = page.locator('div[role="dialog"] div[role="button"]:has-text("Xong"), div[role="dialog"] button:has-text("Xong"), div[role="dialog"] [aria-label="Đóng"], div[role="dialog"] [aria-label="Close"]').first
+                        if done_el.is_visible():
+                            done_el.click(force=True)
+                        else:
+                            page.keyboard.press("Escape")
+                    except Exception:
                         page.keyboard.press("Escape")
-                except Exception:
-                    page.keyboard.press("Escape")
                 time.sleep(2)
 
                 # Mở bài viết
