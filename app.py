@@ -86555,90 +86555,32 @@ def generate_batch_custom_links():
 
 
             import sys
-
-
-
-            if r"C:\Affiliate" not in sys.path:
-
-
-
-                sys.path.append(r"C:\Affiliate")
-
-
-
-            from shopee_image_downloader import fetch_shopee_product
-
-
+            post1_dir_local = os.path.dirname(os.path.abspath(__file__))
+            aff_root_local = os.path.dirname(post1_dir_local)
+            for p_cand in (post1_dir_local, aff_root_local, r"C:\Affiliate"):
+                if os.path.exists(p_cand) and p_cand not in sys.path:
+                    sys.path.append(p_cand)
+            from shopee_image_helper import fetch_shopee_image_with_fallbacks
 
             print(f"📸 Bắt đầu tự động tải ảnh HD cho {len(clean_links)} link Shopee vào thư mục {target_dir}...", flush=True)
 
-
-
             for idx, lnk in enumerate(clean_links, start=1):
-
-
-
                 try:
-
-
-
-                    p_info = fetch_shopee_product(lnk, save_dir=target_dir, file_prefix=f"product_{idx}")
-
-
-
+                    p_info = fetch_shopee_image_with_fallbacks(lnk, save_dir=target_dir, file_prefix=f"product_{idx}")
                     p_path = p_info.get("saved_path") or ""
-
-
-
                     enc_p_path = urllib.parse.quote(p_path) if p_path else ""
-
-
-
                     downloaded_products.append({
-
-
-
                         "index": idx,
-
-
-
-                        "title": p_info.get("title", f"Sản phẩm {idx}"),
-
-
-
+                        "title": p_info.get("title") or f"Sản phẩm {idx}",
                         "image_url": p_info.get("image_url", ""),
-
-
-
                         "saved_path": p_path,
-
-
-
                         "preview_url": f"/api/serve_product_image?path={enc_p_path}" if p_path else (p_info.get("image_url") or ""),
-
-
-
                         "link": lnk
-
-
-
                     })
-
-
-
                 except Exception as _ep:
-
-
-
                     print(f"⚠️ Lỗi tải ảnh sản phẩm #{idx} ({lnk}): {_ep}", flush=True)
-
-
-
         except Exception as _e_shopee:
-
-
-
-            print(f"⚠️ Lỗi module shopee_image_downloader: {_e_shopee}", flush=True)
+            print(f"⚠️ Lỗi module shopee_image_helper: {_e_shopee}", flush=True)
 
 
 
@@ -87946,12 +87888,17 @@ def merge_and_write_video_csv(folder_path, new_items=None, new_raw_rows=None, br
     # Tải ảnh sản phẩm trong background thread (không block request)
     def _download_images_bg():
         try:
-            from shopee_image_downloader import fetch_shopee_product
+            from shopee_image_helper import fetch_shopee_image_with_fallbacks
             for idx, p in enumerate(final_products, start=1):
                 img_path = os.path.join(folder_path, f"product_{idx}.jpg")
                 if not os.path.exists(img_path) and p.get("orig_url"):
                     try:
-                        fetch_shopee_product(p["orig_url"], save_dir=folder_path, file_prefix=f"product_{idx}")
+                        fetch_shopee_image_with_fallbacks(
+                            p["orig_url"],
+                            save_dir=folder_path,
+                            file_prefix=f"product_{idx}",
+                            title_hint=p.get("name") or ""
+                        )
                     except Exception:
                         pass
         except Exception:

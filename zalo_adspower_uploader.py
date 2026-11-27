@@ -267,7 +267,7 @@ def get_or_create_page(cdp_port: int, url_substr: str, fallback_url: str) -> dic
     return created
 
 
-def extract_product_metadata(video_path: str) -> Dict[str, str]:
+def extract_product_metadata(video_path: str, cdp_port: Optional[int] = None) -> Dict[str, str]:
     """
     Trích xuất link affiliate Zalo Video, tên sản phẩm và ảnh sản phẩm
     từ thư mục chứa video (AffiliateBatchCustomLinks.csv hoặc product_1.jpg).
@@ -331,12 +331,12 @@ def extract_product_metadata(video_path: str) -> Dict[str, str]:
                 product_img = os.path.join(folder, fn)
                 break
 
-    # Nếu chưa có ảnh, tự động tải ảnh HD từ Shopee qua shopee_image_downloader
+    # Nếu chưa có ảnh, tự động tải ảnh HD từ Shopee bằng shopee_image_helper đa tầng
     if not product_img and (raw_link or zalo_link):
         fetch_u = raw_link or zalo_link
         try:
-            import shopee_image_downloader
-            res_dl = shopee_image_downloader.fetch_shopee_product(fetch_u, save_dir=folder, file_prefix="product_1")
+            from shopee_image_helper import fetch_shopee_image_with_fallbacks
+            res_dl = fetch_shopee_image_with_fallbacks(fetch_u, save_dir=folder, file_prefix="product_1", title_hint=product_name, cdp_port=cdp_port)
             if res_dl and res_dl.get("saved_path") and os.path.exists(res_dl["saved_path"]):
                 product_img = res_dl["saved_path"]
         except Exception:
@@ -374,19 +374,20 @@ async def _async_upload_zalo_flow(
     def log(m):
         log_func(m)
 
+    folder_path = os.path.dirname(os.path.abspath(video_path))
     if products is None:
-        folder_path = os.path.dirname(os.path.abspath(video_path))
         log(f"🔍 [Zalo Video] Đang quét link affiliate từ file CSV trong folder: {os.path.basename(folder_path)}...")
-        all_products = extract_all_zalo_products(folder_path, video_path=video_path)
+        all_products = extract_all_zalo_products(folder_path, video_path=video_path, cdp_port=cdp_port)
         if not all_products:
-            single = extract_product_metadata(video_path)
+            single = extract_product_metadata(video_path, cdp_port=cdp_port)
             if single.get("zalo_link") and single.get("product_name"):
                 all_products = [{
                     "index": 1,
                     "title": single["product_name"],
                     "zalo_link": single["zalo_link"],
                     "image_path": single.get("product_img", ""),
-                    "orig_link": ""
+                    "orig_link": single.get("raw_link", ""),
+                    "folder_path": folder_path,
                 }]
 
         if len(all_products) > 4:
@@ -397,6 +398,8 @@ async def _async_upload_zalo_flow(
 
     log(f"📦 [Sản phẩm Zalo Video] Sẽ thêm vào Shop & gắn nhãn {len(products)} sản phẩm:")
     for idx, p in enumerate(products, 1):
+        if isinstance(p, dict) and not p.get("folder_path"):
+            p["folder_path"] = folder_path
         log(f"  #{idx}: {p.get('title', '')[:45]}... | Link: {p.get('zalo_link', '')}")
 
     # ─────────────────────────────────────────────────────────────
@@ -406,11 +409,18 @@ async def _async_upload_zalo_flow(
         log("🛒 [Bước 1: Trang sản phẩm] Đang vào Zalo Shop (https://video.zalo.me/creator/trang-thong-tin) để thêm sản phẩm...")
         try:
             sync_res = await _async_sync_zalo_shop(cdp_port, products, log_func=log)
-            add_cnt = sync_res.get("count_added", 0)
-            ex_cnt = sync_res.get("count_existing", 0)
-            log(f"  ✅ Đã đồng bộ Zalo Shop: {add_cnt} sản phẩm mới, {ex_cnt} sản phẩm đã có sẵn.")
         except Exception as e_sp:
-            log(f"  ⚠️ Lỗi đồng bộ Trang sản phẩm: {e_sp}")
+            return {"success": False, "error": f"Lỗi đồng bộ Trang sản phẩm Zalo: {e_sp}"}
+
+        if not sync_res or not sync_res.get("success") or sync_res.get("failed"):
+            failed_names = ", ".join(sync_res.get("failed") or []) if isinstance(sync_res, dict) else "không xác định"
+            err_detail = (sync_res or {}).get("error") or f"Không thêm được sản phẩm vào Trang sản phẩm Zalo ({failed_names}) — thiếu ảnh sản phẩm hoặc bị kẹt form!"
+            log(f"  ❌ {err_detail}")
+            return {"success": False, "error": err_detail}
+
+        add_cnt = sync_res.get("count_added", 0)
+        ex_cnt = sync_res.get("count_existing", 0)
+        log(f"  ✅ Đã đồng bộ Zalo Shop: {add_cnt} sản phẩm mới, {ex_cnt} sản phẩm đã có sẵn.")
 
     # ─────────────────────────────────────────────────────────────
     # BƯỚC 2: MỞ GIAO DIỆN ĐĂNG VIDEO & TẢI VIDEO LÊN (creator/video)
@@ -827,6 +837,14 @@ async def _async_upload_zalo_flow(
                     return {{ success: true, count: selectedIndices.size, uncheckCount: uncheckCount, matched: matchedLog }};
                 }})()
                 """)
+                if not isinstance(select_res, dict) or select_res.get("error") or int(select_res.get("count", 0)) <= 0:
+                    err_sel = (select_res or {}).get("error") if isinstance(select_res, dict) else "không khớp sản phẩm"
+                    await c_vid.eval("document.querySelector('.ant-modal-close')?.click()")
+                    return {
+                        "success": False,
+                        "error": f"Không chọn được sản phẩm nào trong popup Zalo ({err_sel}) — dừng đăng để tránh video thiếu nhãn sản phẩm!"
+                    }
+
                 log(f"  👉 Đã tích chọn {select_res.get('count', 0)}/{target_count} sản phẩm chính xác: {select_res.get('matched')}")
                 await asyncio.sleep(1.0)
 
@@ -840,7 +858,28 @@ async def _async_upload_zalo_flow(
                 })()
                 """)
                 await asyncio.sleep(2.0)
-                log(f"  🎉 Đã gắn xong {target_count} nhãn dán sản phẩm lên video!")
+
+                verify_label = await c_vid.eval("""
+                (() => {
+                    const els = Array.from(document.querySelectorAll('*'));
+                    const spLabel = els.find(e => e.innerText && e.innerText.trim().startsWith('Trang sản phẩm ('));
+                    if (!spLabel) return { has_label: false, count: 0 };
+                    const m = spLabel.innerText.match(/Trang sản phẩm \((\d+)\)/);
+                    return { has_label: true, count: m ? parseInt(m[1]) : 1 };
+                })()
+                """)
+                attached_cnt = int(verify_label.get("count", 0)) if isinstance(verify_label, dict) else 0
+                if attached_cnt <= 0:
+                    return {
+                        "success": False,
+                        "error": f"Đã bấm Chọn nhưng không thấy nhãn 'Trang sản phẩm (...)' gắn lên video (0/{target_count})!"
+                    }
+                log(f"  🎉 Đã xác nhận gắn xong {attached_cnt}/{target_count} nhãn dán sản phẩm lên video!")
+            else:
+                return {
+                    "success": False,
+                    "error": "Không tìm thấy nút '+ Thêm nhãn' trên giao diện Zalo Video Creator!"
+                }
 
         # ─────────────────────────────────────────────────────────────
         # BƯỚC 4.5: HẸN GIỜ ĐĂNG VIDEO (NẾU CÓ THAM SỐ schedule_time)
@@ -1003,7 +1042,13 @@ async def _async_upload_zalo_flow(
                 log(f"  🎉 {result_text.upper()} VỀ BẢNG VIDEO ZALO CREATOR!")
                 break
 
-        mode_val = "scheduled" if (published and schedule_time) else ("published" if published else "ready_to_publish")
+        if not published:
+            return {
+                "success": False,
+                "error": "Zalo Creator chưa xác nhận đăng video thành công sau 35 giây"
+            }
+
+        mode_val = "scheduled" if schedule_time else "published"
         msg_val = f"Đã thêm vào Zalo Shop & hẹn giờ video lúc {schedule_time} với {target_count} nhãn sản phẩm thành công!" if schedule_time else f"Đã thêm vào Zalo Shop & đăng video với {target_count} nhãn sản phẩm thành công!"
         return {
             "success": True,
@@ -1347,10 +1392,13 @@ def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_c
         p_name = (prod.get("title") or "").strip()
         z_link = (prod.get("zalo_link") or "").strip()
         p_img = prod.get("image_path") or ""
+        orig_u = prod.get("orig_link") or ""
+        p_dir = prod.get("folder_path") or AFFILIATE_ROOT
+        p_idx = prod.get("index", 1)
         if not z_link:
             continue
         if not p_name:
-            p_name = f"Sản phẩm {prod.get('index', 1)}"
+            p_name = f"Sản phẩm {p_idx}"
 
         # Kiểm tra sản phẩm đã có trong bảng chưa
         check_js = f"""
@@ -1380,47 +1428,78 @@ def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_c
             log_cb(f"  ✅ Sản phẩm '{p_name[:35]}...' đã có sẵn trên Zalo Shop!")
             continue
 
+        if not p_img or not os.path.exists(p_img) or os.path.getsize(p_img) < 3000:
+            log_cb(f"  📸 Thiếu ảnh local cho '{p_name[:35]}...', đang thử tải từ Shopee...")
+            try:
+                from shopee_image_helper import fetch_shopee_image_with_fallbacks
+                dl_res = fetch_shopee_image_with_fallbacks(
+                    orig_u or z_link,
+                    save_dir=p_dir,
+                    file_prefix=f"product_{p_idx}",
+                    title_hint=p_name,
+                )
+                if dl_res and dl_res.get("saved_path") and os.path.exists(dl_res["saved_path"]):
+                    p_img = dl_res["saved_path"]
+                    prod["image_path"] = p_img
+                    log_cb(f"  ✅ Đã tải được ảnh sản phẩm Shopee: {os.path.basename(p_img)}")
+            except Exception as _e_dl:
+                log_cb(f"  ⚠️ Lỗi tải ảnh Shopee dự phòng: {_e_dl}")
+
+        if not p_img or not os.path.exists(p_img) or os.path.getsize(p_img) < 3000:
+            log_cb(f"  ❌ Không có ảnh sản phẩm cho '{p_name[:35]}...' -> Không thể tạo mới trên Trang sản phẩm Zalo!")
+            return False
+
         log_cb(f"  ➕ Đang thêm sản phẩm mới vào Zalo Shop: '{p_name[:35]}...'")
-        client.eval("""
+        btn_ok = client.eval("""
         (() => {
             const btn = Array.from(document.querySelectorAll('button')).find(b => (b.innerText||'').includes('Thêm mới'));
-            if (btn) btn.click();
+            if (btn) { btn.click(); return "ok"; }
+            return "";
         })()
         """)
+        if btn_ok != "ok":
+            log_cb(f"  ❌ Không tìm thấy nút 'Thêm mới' trên Zalo Shop cho '{p_name[:30]}'!")
+            return False
         time.sleep(1.2)
 
         # Nạp ảnh qua base64 DataTransfer ngầm 100% không cần popup hệ thống
-        if p_img and os.path.exists(p_img):
-            try:
-                with open(p_img, "rb") as f_img:
-                    b64_img = base64.b64encode(f_img.read()).decode("utf-8")
-                img_js = f"""
-                (() => {{
-                    const b64 = "{b64_img}";
-                    const byteChars = atob(b64);
-                    const byteNums = new Array(byteChars.length);
-                    for (let i = 0; i < byteChars.length; i++) {{
-                        byteNums[i] = byteChars.charCodeAt(i);
-                    }}
-                    const byteArray = new Uint8Array(byteNums);
-                    const blob = new Blob([byteArray], {{ type: "image/jpeg" }});
-                    const file = new File([blob], "product_1.jpg", {{ type: "image/jpeg" }});
-                    const inp = document.querySelector(".ant-modal input[type='file']");
-                    if (inp) {{
-                        const dt = new DataTransfer();
-                        dt.items.add(file);
-                        inp.files = dt.files;
-                        inp.dispatchEvent(new Event("change", {{ bubbles: true }}));
-                        inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
-                        return true;
-                    }}
-                    return false;
-                }})()
-                """
-                client.eval(img_js)
-                time.sleep(1.0)
-            except Exception as _e_img:
-                log_cb(f"  ⚠️ Lỗi nạp ảnh: {_e_img}")
+        img_ok = False
+        try:
+            with open(p_img, "rb") as f_img:
+                b64_img = base64.b64encode(f_img.read()).decode("utf-8")
+            img_js = f"""
+            (() => {{
+                const b64 = "{b64_img}";
+                const byteChars = atob(b64);
+                const byteNums = new Array(byteChars.length);
+                for (let i = 0; i < byteChars.length; i++) {{
+                    byteNums[i] = byteChars.charCodeAt(i);
+                }}
+                const byteArray = new Uint8Array(byteNums);
+                const blob = new Blob([byteArray], {{ type: "image/jpeg" }});
+                const file = new File([blob], "product_1.jpg", {{ type: "image/jpeg" }});
+                const inp = document.querySelector(".ant-modal input[type='file']");
+                if (inp) {{
+                    const dt = new DataTransfer();
+                    dt.items.add(file);
+                    inp.files = dt.files;
+                    inp.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                    inp.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                    return "ok";
+                }}
+                return "";
+            }})()
+            """
+            img_res = client.eval(img_js)
+            img_ok = (img_res == "ok" or img_res is True)
+            time.sleep(1.2)
+        except Exception as _e_img:
+            log_cb(f"  ❌ Lỗi nạp ảnh: {_e_img}")
+
+        if not img_ok:
+            client.eval("document.querySelector('.ant-modal-close')?.click()")
+            log_cb(f"  ❌ Không nạp được ảnh vào modal Zalo Shop cho '{p_name[:35]}...'!")
+            return False
 
         # Điền tên và link sản phẩm
         fill_js = f"""
@@ -1457,7 +1536,34 @@ def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_c
             if (btn) btn.click();
         })()
         """)
-        time.sleep(2.0)
+
+        saved_ok = False
+        modal_err = ""
+        for _ in range(12):
+            time.sleep(1.0)
+            st_raw = client.eval("""
+            JSON.stringify((() => {
+                const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                const errEl = document.querySelector('.ant-form-item-explain-error, .ant-message-error');
+                const errTxt = errEl ? (errEl.innerText || '').trim() : '';
+                return { modalOpen: !!modal, errTxt };
+            })())
+            """)
+            try:
+                st_save = json.loads(st_raw) if st_raw and str(st_raw).startswith("{") else {}
+            except Exception:
+                st_save = {}
+            if st_save.get("errTxt"):
+                modal_err = st_save["errTxt"]
+            if st_save and not st_save.get("modalOpen"):
+                saved_ok = True
+                break
+
+        if not saved_ok:
+            client.eval("document.querySelector('.ant-modal-close')?.click()")
+            log_cb(f"  ❌ Thêm sản phẩm '{p_name[:35]}...' bị khựng/lỗi trên Trang sản phẩm Zalo: {modal_err or 'Modal không đóng sau 12s'}")
+            return False
+
         log_cb(f"  🎉 Đã lưu sản phẩm '{p_name[:35]}...' vào Trang sản phẩm Zalo!")
 
     # Quay về trang creator/video để đăng video
@@ -1510,8 +1616,8 @@ def upload_zalo_native_browser(
                 break
 
     # Lấy danh sách sản phẩm
+    folder_path = os.path.dirname(os.path.abspath(video_path))
     if products is None:
-        folder_path = os.path.dirname(os.path.abspath(video_path))
         all_products = extract_all_zalo_products(folder_path, video_path=video_path)
         if not all_products:
             single = extract_product_metadata(video_path)
@@ -1521,9 +1627,14 @@ def upload_zalo_native_browser(
                     "title": single["product_name"],
                     "zalo_link": single["zalo_link"],
                     "image_path": single.get("product_img", ""),
-                    "orig_link": ""
+                    "orig_link": single.get("raw_link", ""),
+                    "folder_path": folder_path,
                 }]
         products = all_products[:4] if len(all_products) > 4 else all_products
+
+    for _p in (products or []):
+        if isinstance(_p, dict) and not _p.get("folder_path"):
+            _p["folder_path"] = folder_path
 
     target_count = len(products)
     log(f"📦 [Sản phẩm Zalo] Có {target_count} sản phẩm cho video này.")
@@ -1531,9 +1642,14 @@ def upload_zalo_native_browser(
     # 1. BƯỚC 1: ĐỒNG BỘ SẢN PHẨM VÀO TRANG SẢN PHẨM TRƯỚC TIÊN
     if products and len(products) > 0:
         try:
-            sync_zalo_shop_native(client, products, log_cb=log)
+            sync_ok = sync_zalo_shop_native(client, products, log_cb=log)
         except Exception as _e_sync:
-            log(f"  ⚠️ Lỗi đồng bộ Trang sản phẩm: {_e_sync}")
+            return {"success": False, "error": f"Lỗi đồng bộ Trang sản phẩm: {_e_sync}"}
+        if not sync_ok:
+            return {
+                "success": False,
+                "error": "Không thêm được sản phẩm vào Trang sản phẩm Zalo (thiếu ảnh sản phẩm hoặc lỗi lưu form)."
+            }
 
     # Đảm bảo ở trang https://video.zalo.me/creator/video
     cur_href = client.eval("window.location.href")
@@ -1839,7 +1955,17 @@ def upload_zalo_native_browser(
             return JSON.stringify({{ success: true, count: selectedIndices.size }});
         }})()
         """
-        client.eval(select_js)
+        sel_raw = client.eval(select_js)
+        try:
+            sel_obj = json.loads(sel_raw) if sel_raw and str(sel_raw).startswith("{") else {}
+        except Exception:
+            sel_obj = {}
+        if sel_obj.get("error") or int(sel_obj.get("count", 0)) <= 0:
+            client.eval("document.querySelector('.ant-modal-close')?.click()")
+            return {
+                "success": False,
+                "error": f"Không chọn được sản phẩm nào trong popup Zalo ({sel_obj.get('error') or 'không khớp sản phẩm'})!"
+            }
         time.sleep(1.0)
 
         # Click Chọn để áp dụng
@@ -1852,7 +1978,19 @@ def upload_zalo_native_browser(
         })()
         """)
         time.sleep(1.5)
-        log(f"  🎉 Đã gắn xong {target_count} nhãn sản phẩm!")
+        verify_raw = client.eval("""
+        (() => {
+            const els = Array.from(document.querySelectorAll('*'));
+            const spLabel = els.find(e => e.innerText && e.innerText.trim().startsWith('Trang sản phẩm ('));
+            return spLabel ? spLabel.innerText.trim() : '';
+        })()
+        """)
+        if not verify_raw or "Trang sản phẩm (" not in str(verify_raw):
+            return {
+                "success": False,
+                "error": f"Không thấy nhãn 'Trang sản phẩm' gắn vào video (0/{target_count})!"
+            }
+        log(f"  🎉 Đã gắn xong nhãn sản phẩm: {verify_raw}!")
 
     # 7. Hẹn giờ nếu có schedule_time
     if schedule_time:
@@ -2131,19 +2269,20 @@ def upload_zalo_info_adspower(
 
     log(f"⚡ Đã kết nối cổng CDP AdsPower: {cdp_port}. Bắt đầu tự động hóa Zalo Video...")
 
-    # Trích xuất sản phẩm & tải ảnh Shopee đồng bộ TRƯỚC KHI vào asyncio loop
+    # Trích xuất sản phẩm & tải ảnh Shopee đồng bộ TRƯỚC KHI vào asyncio loop (truyền sẵn cdp_port để cào bằng AdsPower nếu thiếu ảnh)
     folder_path = os.path.dirname(os.path.abspath(video_path))
     log(f"🔍 [Zalo Video] Đang quét link affiliate từ file CSV trong folder: {os.path.basename(folder_path)}...")
-    all_products = extract_all_zalo_products(folder_path, video_path=video_path)
+    all_products = extract_all_zalo_products(folder_path, video_path=video_path, cdp_port=cdp_port)
     if not all_products:
-        single = extract_product_metadata(video_path)
+        single = extract_product_metadata(video_path, cdp_port=cdp_port)
         if single.get("zalo_link") and single.get("product_name"):
             all_products = [{
                 "index": 1,
                 "title": single["product_name"],
                 "zalo_link": single["zalo_link"],
                 "image_path": single.get("product_img", ""),
-                "orig_link": ""
+                "orig_link": single.get("raw_link", ""),
+                "folder_path": folder_path,
             }]
 
     if len(all_products) > 4:
@@ -2151,6 +2290,10 @@ def upload_zalo_info_adspower(
         log(f"📌 [Zalo Video] Phát hiện {len(all_products)} sản phẩm. Quy định: CHỈ LẤY 4 SẢN PHẨM ĐẦU TIÊN!")
     else:
         prods_to_attach = all_products
+
+    for _p in prods_to_attach:
+        if isinstance(_p, dict) and not _p.get("folder_path"):
+            _p["folder_path"] = folder_path
 
     try:
         return asyncio.run(_async_upload_zalo_flow(
@@ -2170,7 +2313,7 @@ def upload_zalo_info_adspower(
         return {"success": False, "error": str(e)}
 
 
-def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, video_path: Optional[str] = None) -> list:
+def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, video_path: Optional[str] = None, cdp_port: Optional[int] = None) -> list:
     """
     Trích xuất toàn bộ sản phẩm Zalo Video từ file CSV trong thư mục hoặc đường dẫn csv_path.
     Hỗ trợ mọi định dạng:
@@ -2338,18 +2481,20 @@ def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, 
                     img_path = pc
                     break
 
-        # Nếu chưa có ảnh, tự động tải ảnh HD từ Shopee bằng shopee_image_downloader (giống Nói Thật Dùng Thật & Dùng Rồi Mới Nói)
+        # Nếu chưa có ảnh, tự động tải ảnh HD từ Shopee bằng shopee_image_helper đa tầng (cache / AdsPower CDP / Chrome / Playwright)
         if not img_path and (orig or zlink):
             fetch_url = orig or zlink
             try:
-                import shopee_image_downloader
-                res_img = shopee_image_downloader.fetch_shopee_product(fetch_url, save_dir=folder_path, file_prefix=f"product_{idx}")
+                from shopee_image_helper import fetch_shopee_image_with_fallbacks
+                res_img = fetch_shopee_image_with_fallbacks(
+                    fetch_url,
+                    save_dir=folder_path,
+                    file_prefix=f"product_{idx}",
+                    title_hint=title,
+                    cdp_port=cdp_port,
+                )
                 if res_img and res_img.get("saved_path") and os.path.exists(res_img["saved_path"]):
                     img_path = res_img["saved_path"]
-                elif res_img and res_img.get("image_url"):
-                    target_img = os.path.join(folder_path, f"product_{idx}.jpg")
-                    if shopee_image_downloader.download_image(res_img["image_url"], target_img):
-                        img_path = target_img
             except Exception as _e_dl:
                 pass
 
@@ -2360,10 +2505,11 @@ def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, 
                 import sys
                 py_bin = sys.executable if sys.executable else ("python.exe" if sys.platform == "win32" else "python3")
                 scrape_script = os.path.join(AFFILIATE_ROOT, "scrape_single_shopee_image.py")
-                cmd = [py_bin, scrape_script, orig, target_img]
-                subprocess.run(cmd, capture_output=True, text=True, timeout=30, encoding="utf-8")
-                if os.path.exists(target_img) and os.path.getsize(target_img) > 5000:
-                    img_path = target_img
+                if os.path.exists(scrape_script):
+                    cmd = [py_bin, scrape_script, orig, target_img]
+                    subprocess.run(cmd, capture_output=True, text=True, timeout=30, encoding="utf-8")
+                    if os.path.exists(target_img) and os.path.getsize(target_img) > 5000:
+                        img_path = target_img
             except Exception:
                 pass
 
@@ -2379,7 +2525,8 @@ def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, 
             "title": title[:120].strip(),
             "zalo_link": zlink,
             "image_path": img_path,
-            "orig_link": orig
+            "orig_link": orig,
+            "folder_path": folder_path,
         })
         idx += 1
 
@@ -2394,21 +2541,23 @@ async def _async_sync_zalo_shop(
     """
     Kết nối vào trang https://video.zalo.me/creator/trang-thong-tin
     và tự động thêm từng sản phẩm trong danh sách nếu chưa có.
+    Kiểm tra bắt buộc ảnh sản phẩm & xác nhận modal đóng thành công.
     """
     def log(m):
         log_func(m)
 
     if not products:
-        return {"success": True, "added": [], "existing": []}
+        return {"success": True, "added": [], "existing": [], "failed": []}
 
     log(f"🌐 Đang mở Trang sản phẩm trên Zalo Video Creator Center (CDP: {cdp_port})...")
     tab_sp = get_or_create_page(cdp_port, "trang-thong-tin", "https://video.zalo.me/creator/trang-thong-tin")
     ws_sp_url = tab_sp.get("webSocketDebuggerUrl")
     if not ws_sp_url:
-        return {"success": False, "error": "Không tìm thấy webSocketDebuggerUrl cho tab trang-thong-tin"}
+        return {"success": False, "error": "Không tìm thấy webSocketDebuggerUrl cho tab trang-thong-tin", "failed": [p.get("title", "SP") for p in products]}
 
     added_list = []
     existing_list = []
+    failed_list = []
 
     async with websockets.connect(ws_sp_url, max_size=20 * 1024 * 1024, ping_interval=None, ping_timeout=None) as ws:
         c_sp = CDPClient(ws)
@@ -2428,11 +2577,14 @@ async def _async_sync_zalo_shop(
             p_name = (prod.get("title") or "").strip()
             z_link = (prod.get("zalo_link") or "").strip()
             p_img = prod.get("image_path") or ""
+            orig_u = prod.get("orig_link") or ""
+            p_dir = prod.get("folder_path") or AFFILIATE_ROOT
+            p_idx = prod.get("index", 1)
 
             if not z_link:
                 continue
             if not p_name:
-                p_name = f"Sản phẩm {prod.get('index', 1)}"
+                p_name = f"Sản phẩm {p_idx}"
 
             # Kiểm tra sản phẩm đã có trong bảng chưa
             check_js = f"""
@@ -2463,6 +2615,30 @@ async def _async_sync_zalo_shop(
                 existing_list.append(p_name)
                 continue
 
+            # Nếu thiếu ảnh local, tải trực tiếp qua trình duyệt AdsPower đang đăng nhập trước khi mở form
+            if not p_img or not os.path.exists(p_img) or os.path.getsize(p_img) < 3000:
+                log(f"  📸 Thiếu ảnh local cho '{p_name[:35]}...', đang thử tải từ Shopee qua AdsPower...")
+                try:
+                    from shopee_image_helper import fetch_shopee_image_with_fallbacks
+                    dl_res = fetch_shopee_image_with_fallbacks(
+                        orig_u or z_link,
+                        save_dir=p_dir,
+                        file_prefix=f"product_{p_idx}",
+                        title_hint=p_name,
+                        cdp_port=cdp_port,
+                    )
+                    if dl_res and dl_res.get("saved_path") and os.path.exists(dl_res["saved_path"]):
+                        p_img = dl_res["saved_path"]
+                        prod["image_path"] = p_img
+                        log(f"  ✅ Đã tải được ảnh sản phẩm Shopee: {os.path.basename(p_img)}")
+                except Exception as _e_dl:
+                    log(f"  ⚠️ Lỗi tải ảnh dự phòng: {_e_dl}")
+
+            if not p_img or not os.path.exists(p_img) or os.path.getsize(p_img) < 3000:
+                log(f"  ❌ Không có ảnh sản phẩm cho '{p_name[:35]}...' -> Không thể tạo mới trên Trang sản phẩm Zalo!")
+                failed_list.append(p_name)
+                continue
+
             log(f"  ➕ Đang thêm sản phẩm mới vào Zalo Shop: '{p_name[:35]}...' | Link: {z_link}")
             
             # Click Thêm mới
@@ -2477,24 +2653,34 @@ async def _async_sync_zalo_shop(
             })()
             """)
             if not btn_ok:
-                log(f"  ⚠️ Không tìm thấy nút 'Thêm mới' trên Zalo Shop cho '{p_name[:30]}'!")
+                log(f"  ❌ Không tìm thấy nút 'Thêm mới' trên Zalo Shop cho '{p_name[:30]}'!")
+                failed_list.append(p_name)
                 continue
             await asyncio.sleep(1.2)
 
             # Nạp ảnh sản phẩm
-            if p_img and os.path.exists(p_img):
-                try:
-                    await c_sp.set_file("input[type='file'][accept*='image']", [p_img])
-                    await c_sp.eval("""
-                    (() => {
-                        const inp = document.querySelector("input[type='file'][accept*='image']");
-                        if (inp) inp.dispatchEvent(new Event('change', { bubbles: true }));
-                    })()
-                    """)
-                    await asyncio.sleep(1.0)
-                    log("  📸 Đã nạp ảnh đại diện sản phẩm lên modal!")
-                except Exception as _img_err:
-                    log(f"  ⚠️ Nạp ảnh lỗi: {_img_err}")
+            img_uploaded = False
+            try:
+                await c_sp.set_file(".ant-modal input[type='file'], input[type='file'][accept*='image'], input[type='file']", [p_img])
+                await c_sp.eval("""
+                (() => {
+                    const inp = document.querySelector(".ant-modal input[type='file'], input[type='file'][accept*='image'], input[type='file']");
+                    if (inp) {
+                        inp.dispatchEvent(new Event('input', { bubbles: true }));
+                        inp.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                })()
+                """)
+                await asyncio.sleep(1.5)
+                img_uploaded = True
+                log("  📸 Đã nạp ảnh đại diện sản phẩm lên modal!")
+            except Exception as _img_err:
+                log(f"  ❌ Nạp ảnh lên modal Zalo Shop lỗi: {_img_err}")
+
+            if not img_uploaded:
+                await c_sp.eval("document.querySelector('.ant-modal-close')?.click()")
+                failed_list.append(p_name)
+                continue
 
             # Điền tên và link sản phẩm
             fill_js = f"""
@@ -2522,7 +2708,7 @@ async def _async_sync_zalo_shop(
             }})()
             """
             await c_sp.eval(fill_js)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.6)
 
             # Click Hoàn tất
             await c_sp.eval("""
@@ -2533,16 +2719,44 @@ async def _async_sync_zalo_shop(
                 if (btn) btn.click();
             })()
             """)
-            await asyncio.sleep(2.5)
+
+            # Xác nhận modal thực sự đóng (tránh khựng tại form lỗi ảnh/link)
+            saved_ok = False
+            modal_err = ""
+            for _ in range(12):
+                await asyncio.sleep(1.0)
+                st_save = await c_sp.eval("""
+                (() => {
+                    const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                    const errEl = document.querySelector('.ant-form-item-explain-error, .ant-message-error');
+                    const errTxt = errEl ? (errEl.innerText || '').trim() : '';
+                    return { modalOpen: !!modal, errTxt };
+                })()
+                """)
+                if isinstance(st_save, dict):
+                    if st_save.get("errTxt"):
+                        modal_err = st_save["errTxt"]
+                    if not st_save.get("modalOpen"):
+                        saved_ok = True
+                        break
+
+            if not saved_ok:
+                await c_sp.eval("document.querySelector('.ant-modal-close')?.click()")
+                log(f"  ❌ Thêm sản phẩm '{p_name[:35]}...' bị khựng/lỗi trên Trang sản phẩm Zalo: {modal_err or 'Modal không đóng sau 12s'}")
+                failed_list.append(p_name)
+                continue
+
             log(f"  🎉 Đã lưu sản phẩm '{p_name[:35]}...' vào Trang sản phẩm Zalo thành công!")
             added_list.append(p_name)
 
     return {
-        "success": True,
+        "success": len(failed_list) == 0,
         "added": added_list,
         "existing": existing_list,
+        "failed": failed_list,
         "count_added": len(added_list),
-        "count_existing": len(existing_list)
+        "count_existing": len(existing_list),
+        "error": f"Thiếu ảnh hoặc lỗi lưu {len(failed_list)} sản phẩm vào Trang sản phẩm Zalo ({', '.join(failed_list)})" if failed_list else "",
     }
 
 

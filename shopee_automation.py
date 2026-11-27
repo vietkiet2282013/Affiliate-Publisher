@@ -217,7 +217,7 @@ def search_shopee_products_via_chrome(
     '''
     subprocess.run(["osascript", "-e", nav_script], capture_output=True, text=True)
 
-    # JavaScript trích xuất danh sách link & tiêu đề sản phẩm từ DOM
+    # JavaScript trích xuất danh sách link, tiêu đề & ảnh sản phẩm từ DOM
     js_extract = r'''(function() {
         try {
             var aTags = document.querySelectorAll('a');
@@ -234,8 +234,22 @@ def search_shopee_products_via_chrome(
                         title = innerDiv ? (innerDiv.innerText || '') : '';
                     }
                     title = title.replace(/[\r\n\t]+/g, ' ').trim();
+                    var imgSrc = '';
+                    if (img) {
+                        imgSrc = img.src || img.getAttribute('data-src') || '';
+                    }
+                    if (!imgSrc) {
+                        var parentImgs = aTags[i].querySelectorAll('img');
+                        for (var k = 0; k < parentImgs.length; k++) {
+                            var s = parentImgs[k].src || parentImgs[k].getAttribute('data-src') || '';
+                            if (s && s.indexOf('susercontent.com') !== -1 && s.indexOf('overlay') === -1 && s.indexOf('frame') === -1) {
+                                imgSrc = s;
+                                break;
+                            }
+                        }
+                    }
                     if (title) {
-                        items.push(h + ':::' + title);
+                        items.push(h + ':::' + title + ':::' + imgSrc);
                     }
                 }
                 if (items.length >= 10) break;
@@ -256,10 +270,13 @@ def search_shopee_products_via_chrome(
             cand_list = []
             for entry in entries:
                 if ":::" in entry:
-                    u, t = entry.split(":::", 1)
-                    cand_list.append({"url": u.strip(), "title": t.strip()})
+                    parts = entry.split(":::")
+                    u = parts[0].strip()
+                    t = parts[1].strip() if len(parts) > 1 else clean_q
+                    img_u = parts[2].strip() if len(parts) > 2 else ""
+                    cand_list.append({"url": u, "title": t, "image_url": img_u})
                 elif entry.startswith("http"):
-                    cand_list.append({"url": entry.strip(), "title": clean_q})
+                    cand_list.append({"url": entry.strip(), "title": clean_q, "image_url": ""})
 
             if cand_list:
                 candidates = cand_list
@@ -280,6 +297,7 @@ def search_shopee_products_via_chrome(
         scored_items.append({
             "url": cand["url"],
             "title": cand["title"],
+            "image_url": cand.get("image_url", ""),
             "score": score
         })
 
@@ -296,7 +314,20 @@ def search_shopee_products_via_chrome(
     valid_items.sort(key=lambda x: x["score"], reverse=True)
     result_items = valid_items[:max_items]
 
+    try:
+        from shopee_image_helper import cache_shopee_product_image, normalize_shopee_image_url
+    except ImportError:
+        try:
+            from post1.shopee_image_helper import cache_shopee_product_image, normalize_shopee_image_url
+        except ImportError:
+            cache_shopee_product_image = None
+            normalize_shopee_image_url = lambda x: x
+
     for idx, it in enumerate(result_items, 1):
+        if it.get("image_url"):
+            it["image_url"] = normalize_shopee_image_url(it["image_url"])
+            if cache_shopee_product_image:
+                cache_shopee_product_image(it["url"], title=it["title"], image_url=it["image_url"])
         log(f"  🛒 #{idx}: '{it['title'][:45]}...' (Khớp: {it['score']*100:.0f}%) -> {it['url']}")
 
     log(f"✅ Đã chọn được {len(result_items)} sản phẩm chuẩn xác cho '{clean_q}'!")
