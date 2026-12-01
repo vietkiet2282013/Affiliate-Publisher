@@ -20,13 +20,15 @@ import json
 import asyncio
 
 try:
-    from hashtag_utils import sanitize_caption_hashtags
+    from hashtag_utils import sanitize_caption_hashtags, build_clean_hashtags_string
 except ImportError:
     try:
-        from .hashtag_utils import sanitize_caption_hashtags
+        from .hashtag_utils import sanitize_caption_hashtags, build_clean_hashtags_string
     except ImportError:
         def sanitize_caption_hashtags(text: str) -> str:
             return text
+        def build_clean_hashtags_string(tags, max_tags=None) -> str:
+            return ""
 import concurrent.futures
 import subprocess
 import urllib.request
@@ -291,7 +293,8 @@ async def _async_upload_threads_flow(
     brand_name: Optional[str] = None,
     brand_key: Optional[str] = None,
     schedule_time: Optional[str] = None,
-    state_ref: Optional[dict] = None
+    state_ref: Optional[dict] = None,
+    tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     log("  🌐 Đang mở trang Threads Web trên tab mới...")
     new_tab = requests.put(
@@ -388,8 +391,12 @@ async def _async_upload_threads_flow(
             requests.get(f"http://127.0.0.1:{cdp_port}/json/close/{page_id}")
             return {"success": False, "error": "Không thể mở hộp thoại soạn bài trên Threads Web."}
 
-        # 3. Điền Caption vào ô soạn bài (100% không dấu)
+        # 3. Điền Caption vào ô soạn bài (100% không dấu + tự động gắn hashtag nếu chưa có)
         clean_caption = sanitize_caption_hashtags(str(caption or "")).strip()
+        if tags and "#" not in clean_caption:
+            tag_str = build_clean_hashtags_string(tags, max_tags=5)
+            if tag_str:
+                clean_caption = f"{clean_caption}\n\n{tag_str}" if clean_caption else tag_str
         if clean_caption:
             log(f"  📝 Đang nhập Caption ({len(clean_caption)} ký tự)...")
             await client.eval('''(() => {
@@ -760,7 +767,8 @@ def upload_threads_info_adspower(
     brand_name: Optional[str] = None,
     schedule_time: Optional[str] = None,
     cdp_port: Optional[int] = None,
-    log_cb=None
+    log_cb=None,
+    tags: Optional[List[str]] = None
 ) -> Dict[str, Any]:
     """
     Kết nối tới trình duyệt AdsPower qua Direct CDP WebSocket:
@@ -801,7 +809,8 @@ def upload_threads_info_adspower(
                 brand_name=brand_name,
                 brand_key=brand_key,
                 schedule_time=schedule_time,
-                state_ref=state_ref
+                state_ref=state_ref,
+                tags=tags
             ),
             timeout=360.0
         )

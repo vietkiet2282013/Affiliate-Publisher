@@ -37502,7 +37502,8 @@ def _execute_upload_task(task_id, params):
                         brand_key=brand_key,
                         expected_username=threads_exp_user,
                         brand_name=b_data.get("name"),
-                        log_cb=task_log
+                        log_cb=task_log,
+                        tags=[b_data.get("name", brand_key)] + (youtube_tags or []) + default_tags
                     )
 
 

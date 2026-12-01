@@ -352,7 +352,8 @@ def _run_worker_task(task_id: str, payload: dict):
                                 expected_username=expected_usernames.get("threads"),
                                 brand_name=brand_name,
                                 schedule_time=schedule_time,
-                                log_cb=log
+                                log_cb=log,
+                                tags=youtube_tags
                             )
                             with res_lock:
                                 if res_th and res_th.get("success"):

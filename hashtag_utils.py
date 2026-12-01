@@ -20,7 +20,7 @@ def remove_accents_str(input_str: str) -> str:
     nfkd = unicodedata.normalize('NFKD', s)
     return "".join([c for c in nfkd if not unicodedata.combining(c)])
 
-def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
+def to_clean_hashtag(text: str, keep_case: bool = False) -> str:
     """
     Chuyển đổi bất kỳ văn bản/cụm từ/tag nào thành hashtag sạch chuẩn 100% không dấu (ASCII):
     - Xóa toàn bộ dấu tiếng Việt (đ/Đ -> d/D, sắc, huyền, hỏi, ngã, nặng, mũ, móc)
