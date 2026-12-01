@@ -970,32 +970,12 @@ class AdsPowerManualPoster:
                         pass
                     time.sleep(0.2)
 
-                    # Method 1: ClipboardEvent('paste') chuẩn cho Meta Lexical editor (cả Mac & Windows)
+                    # Method 1: Gõ phím thật (page.keyboard.type) để Lexical EditorState + bộ đếm 0/2.200 của Instagram cập nhật 100%
                     try:
-                        caption_box.evaluate(
-                            """(el, txt) => {
-                                el.focus();
-                                try {
-                                    const sel = window.getSelection();
-                                    const range = document.createRange();
-                                    range.selectNodeContents(el);
-                                    range.collapse(false);
-                                    sel.removeAllRanges();
-                                    sel.addRange(range);
-                                } catch (e) {}
-                                const dt = new DataTransfer();
-                                dt.setData('text/plain', txt);
-                                el.dispatchEvent(new ClipboardEvent('paste', {
-                                    clipboardData: dt,
-                                    bubbles: true,
-                                    cancelable: true
-                                }));
-                            }""",
-                            full_ig_caption,
-                        )
+                        page.keyboard.type(full_ig_caption, delay=3)
                     except Exception:
                         pass
-                    time.sleep(0.9)
+                    time.sleep(0.8)
 
                     typed_now = ""
                     try:
@@ -1009,18 +989,28 @@ class AdsPowerManualPoster:
                             caption_box.click(force=True)
                             time.sleep(0.2)
                             page.keyboard.insert_text(full_ig_caption)
-                            time.sleep(0.9)
+                            time.sleep(0.8)
                             typed_now = (caption_box.inner_text() or "").strip()
                         except Exception:
                             pass
 
-                    # Method 3: Real keyboard typing fallback
+                    # Method 3: ClipboardEvent('paste') fallback
                     if not typed_now:
                         try:
-                            caption_box.click(force=True)
-                            time.sleep(0.2)
-                            page.keyboard.type(full_ig_caption, delay=5)
-                            time.sleep(0.9)
+                            caption_box.evaluate(
+                                """(el, txt) => {
+                                    el.focus();
+                                    const dt = new DataTransfer();
+                                    dt.setData('text/plain', txt);
+                                    el.dispatchEvent(new ClipboardEvent('paste', {
+                                        clipboardData: dt,
+                                        bubbles: true,
+                                        cancelable: true
+                                    }));
+                                }""",
+                                full_ig_caption,
+                            )
+                            time.sleep(0.8)
                             typed_now = (caption_box.inner_text() or "").strip()
                         except Exception:
                             pass
