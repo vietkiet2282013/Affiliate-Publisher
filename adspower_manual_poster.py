@@ -663,7 +663,8 @@ class AdsPowerManualPoster:
         privacy: str = "public",
         expected_username: Optional[str] = None,
         schedule_time: Optional[str] = None,
-        progress_cb=None
+        progress_cb=None,
+        on_share_clicked_cb=None
     ):
         """Mở tab Instagram, tải video lên, điền caption, chia sẻ và chèn link affiliate."""
         if progress_cb: progress_cb(62, "🟣 [Instagram] Đang mở giao diện Instagram...")
@@ -926,17 +927,114 @@ class AdsPowerManualPoster:
                     except Exception:
                         pass
 
-        # 4. Điền Chú thích
+        # 4. Điền Chú thích (hỗ trợ Lexical rich-text editor trên Instagram Web)
         if progress_cb: progress_cb(76, "🟣 [Instagram] Đang điền chú thích & hashtag...")
         try:
             _dismiss_dm_share_popup()
-            caption_box = page.locator('div[role="dialog"] div[aria-label*="chú thích" i][contenteditable="true"], div[role="dialog"] div[aria-label*="caption" i][contenteditable="true"], div[role="dialog"] div[role="textbox"][contenteditable="true"]').first
-            if caption_box.is_visible():
-                caption_box.click(force=True)
-                caption_box.fill(full_ig_caption)
-                time.sleep(1.5)
+            if full_ig_caption:
+                cap_selectors = [
+                    'div[role="dialog"] div[aria-label*="chú thích" i][contenteditable="true"]',
+                    'div[role="dialog"] div[aria-label*="caption" i][contenteditable="true"]',
+                    'div[role="dialog"] div[data-lexical-editor="true"][contenteditable="true"]',
+                    'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
+                    'div[aria-label*="chú thích" i][contenteditable="true"]',
+                    'div[aria-label*="caption" i][contenteditable="true"]',
+                    'div[data-lexical-editor="true"][contenteditable="true"]',
+                ]
+                caption_box = None
+                for _wait_c in range(12):
+                    for _sel in cap_selectors:
+                        _locs = page.locator(_sel)
+                        for _li in range(min(_locs.count(), 4)):
+                            _cand = _locs.nth(_li)
+                            try:
+                                if _cand.is_visible():
+                                    caption_box = _cand
+                                    break
+                            except Exception:
+                                pass
+                        if caption_box:
+                            break
+                    if caption_box:
+                        break
+                    time.sleep(0.8)
+
+                if caption_box:
+                    caption_box.scroll_into_view_if_needed()
+                    caption_box.click(force=True)
+                    time.sleep(0.3)
+                    try:
+                        page.keyboard.press("ControlOrMeta+a")
+                        page.keyboard.press("Backspace")
+                    except Exception:
+                        pass
+                    time.sleep(0.2)
+
+                    # Method 1: ClipboardEvent('paste') chuẩn cho Meta Lexical editor (cả Mac & Windows)
+                    try:
+                        caption_box.evaluate(
+                            """(el, txt) => {
+                                el.focus();
+                                try {
+                                    const sel = window.getSelection();
+                                    const range = document.createRange();
+                                    range.selectNodeContents(el);
+                                    range.collapse(false);
+                                    sel.removeAllRanges();
+                                    sel.addRange(range);
+                                } catch (e) {}
+                                const dt = new DataTransfer();
+                                dt.setData('text/plain', txt);
+                                el.dispatchEvent(new ClipboardEvent('paste', {
+                                    clipboardData: dt,
+                                    bubbles: true,
+                                    cancelable: true
+                                }));
+                            }""",
+                            full_ig_caption,
+                        )
+                    except Exception:
+                        pass
+                    time.sleep(0.9)
+
+                    typed_now = ""
+                    try:
+                        typed_now = (caption_box.inner_text() or "").strip()
+                    except Exception:
+                        pass
+
+                    # Method 2: Playwright insert_text fallback
+                    if not typed_now:
+                        try:
+                            caption_box.click(force=True)
+                            time.sleep(0.2)
+                            page.keyboard.insert_text(full_ig_caption)
+                            time.sleep(0.9)
+                            typed_now = (caption_box.inner_text() or "").strip()
+                        except Exception:
+                            pass
+
+                    # Method 3: Real keyboard typing fallback
+                    if not typed_now:
+                        try:
+                            caption_box.click(force=True)
+                            time.sleep(0.2)
+                            page.keyboard.type(full_ig_caption, delay=5)
+                            time.sleep(0.9)
+                            typed_now = (caption_box.inner_text() or "").strip()
+                        except Exception:
+                            pass
+
+                    if progress_cb:
+                        if typed_now:
+                            progress_cb(77, f"  ✓ [Instagram] Đã điền & xác nhận chú thích ({len(typed_now)} ký tự)!")
+                        else:
+                            progress_cb(77, "⚠️ [Instagram] Cảnh báo: Ô chú thích vẫn trống sau khi nhập!")
+                else:
+                    if progress_cb:
+                        progress_cb(76, "⚠️ [Instagram] Không tìm thấy ô nhập chú thích đang hiển thị!")
         except Exception as e:
-            if progress_cb: progress_cb(76, f"ℹ️ [Instagram] Caption: {e}")
+            if progress_cb: progress_cb(76, f"⚠️ [Instagram] Lỗi điền Caption: {e}")
 
         # 4.5. Xử lý Hẹn Giờ nếu có schedule_time
         is_scheduled = False
@@ -1079,6 +1177,14 @@ class AdsPowerManualPoster:
         if not clicked_share:
             raise RuntimeError(f"Không tìm thấy nút '{action_name}' trong khung Tạo bài viết Instagram!")
 
+        if progress_cb:
+            progress_cb(85, f"✅ [Instagram] Đã bấm '{action_name}' — đánh dấu đăng thành công ngay! Tab sẽ tự đợi tải xong rồi mới đóng.")
+        if on_share_clicked_cb:
+            try:
+                on_share_clicked_cb()
+            except Exception as _e_cb:
+                print(f"⚠️ on_share_clicked_cb error: {_e_cb}")
+
         # 6. Chờ Instagram xử lý xong và hiện thông báo xác nhận thành công
         if progress_cb: progress_cb(82, f"⏳ [Instagram] Đang tải video lên và chờ xác nhận hoàn tất ({action_name})...")
         share_confirmed = False
@@ -1146,7 +1252,7 @@ class AdsPowerManualPoster:
             _click_instagram_done_button(page)
             return {"success": True, "url": "https://www.instagram.com/", "scheduled": True, "schedule_time": sched_label}
 
-        # 7. Gửi bình luận link affiliate vào video vừa đăng (gắn link ở comment như đăng qua API)
+        # 7. Gửi bình luận link affiliate vào video vừa đăng (chỉ chạy khi caller truyền comments non-empty theo tùy chọn ig_reels_link_mode)
         post_full_url = prefetched_post_url
         cmt_posted_count = 0
         if comments:
@@ -1409,7 +1515,8 @@ class AdsPowerManualPoster:
         expected_username: Optional[str] = None,
         schedule_time: Optional[str] = None,
         progress_cb=None,
-        auto_close: bool = True
+        auto_close: bool = True,
+        on_instagram_clicked_cb=None
     ) -> Dict[str, Any]:
         """
         Thực hiện mở tab, xuất bản ở chế độ riêng tư và bình luận link affiliate trên cả 4 nền tảng.
@@ -1466,7 +1573,8 @@ class AdsPowerManualPoster:
                         comments=ig_cmts, privacy=privacy,
                         expected_username=expected_username,
                         schedule_time=schedule_time,
-                        progress_cb=progress_cb
+                        progress_cb=progress_cb,
+                        on_share_clicked_cb=on_instagram_clicked_cb
                     )
                     successful_done.append("instagram")
                     if isinstance(res_ig_proc, dict) and res_ig_proc.get("url"):

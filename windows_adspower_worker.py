@@ -381,11 +381,14 @@ def _run_worker_task(task_id: str, payload: dict):
                                 if msg:
                                     log(f"  [Win AdsPower {p_tag} {pct}%] {msg}")
 
+                            plat_caption = (payload.get("caption_map") or {}).get(plat)
+                            if plat_caption is None:
+                                plat_caption = caption
                             res_p = poster.post_all(
                                 profile_id=adspower_id,
                                 video_path=video_path,
                                 title=title,
-                                caption=caption,
+                                caption=plat_caption,
                                 platforms=[plat],
                                 comments_map={plat: comments_map.get(plat, [])},
                                 privacy=privacy if plat == "youtube" else "public",

@@ -101766,7 +101766,7 @@
             </div>
             <div class="full-auto-controls" style="display:flex;align-items:center;gap:14px;">
               <!-- CÔNG TẮC GẠT CHỌN MÁY ĐĂNG ADSPOWER: MAC (TRÁI) VS WINDOWS (PHẢI) -->
-              <div class="adspower-target-switch-wrap" id="wrapAdsPowerTarget" title="Gạt sang trái: Đăng trên máy Mac này | Gạt sang phải: Đăng qua AdsPower máy Windows (192.168.1.3)">
+              <div class="adspower-target-switch-wrap" id="wrapAdsPowerTarget" title="Gạt sang trái: Đăng trên máy Mac này | Gạt sang phải: Đăng qua AdsPower máy Windows">
                 <span class="target-switch-title" style="font-size:12px;font-weight:600;color:#94a3b8;margin-right:6px;">AdsPower:</span>
                 <label class="target-switch">
                   <input type="checkbox" id="toggleAdsPowerTarget" onchange="onAdsPowerTargetToggleChange(this.checked)">
@@ -101774,6 +101774,10 @@
                 </label>
                 <span class="target-switch-label" id="adspowerTargetLabel" style="font-size:12px;font-weight:700;margin-left:6px;cursor:pointer;" onclick="toggleAdsPowerTargetClick()">🍏 Mac</span>
                 <span class="target-status-dot online" id="adspowerTargetDot" title="Trạng thái kết nối máy Windows"></span>
+                <span id="winIpQuickControls" style="display:none;align-items:center;gap:4px;margin-left:4px;">
+                  <button type="button" id="btnEditWinIp" onclick="promptEditWindowsIp(event)" title="Nhập / Đổi IP máy Windows" style="background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.16);color:#cbd5e1;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;line-height:1.2;">✏️</button>
+                  <button type="button" id="btnScanWinIp" onclick="scanWindowsIpInLan(event)" title="Tự động quét mạng LAN tìm lại IP máy Windows" style="background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);color:#7dd3fc;border-radius:6px;padding:2px 6px;font-size:11px;cursor:pointer;line-height:1.2;">🔍</button>
+                </span>
               </div>
               <div class="full-auto-switch-wrap" id="wrapFullAutoToggle" onclick="handleFullAutoSwitchWrapClick(event)" title="Gạt công tắc BẬT để tự động hóa 100% từ Gemini đến Đăng Tất Cả Kênh; TẮT để giữ thao tác như hiện tại">
                 <label class="full-auto-switch" onclick="event.stopPropagation()">
@@ -102012,6 +102016,15 @@
                   <div style="display:flex;flex-direction:column;gap:2px;">
                     <span class="plat-title">INSTAGRAM</span>
                     <span class="plat-channel-summary-badge" id="badgeSummary_instagram">⚡ Đang tải...</span>
+                    <select id="igReelsLinkModeSelect"
+                      onclick="event.stopPropagation();"
+                      onchange="setIgReelsLinkMode(this.value); event.stopPropagation();"
+                      title="Tùy chọn gắn link affiliate cho Instagram Reels (luôn điền caption bình thường)"
+                      style="margin-top:3px;font-size:11px;padding:2px 6px;border-radius:6px;background:rgba(15,23,42,0.85);color:#e2e8f0;border:1px solid rgba(148,163,184,0.35);cursor:pointer;max-width:215px;">
+                      <option value="no_comment">Đăng video thôi (không comment link)</option>
+                      <option value="link_in_caption">Đăng video + gắn link trong mô tả</option>
+                      <option value="comment_link">Đăng video + comment link affiliate</option>
+                    </select>
                   </div>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
@@ -124880,12 +124893,7 @@
       </div>
     </div>
   </div>
-
-
-
-
-
-
+  </div>
 
   <div id="tabContentAutomation" class="tab-content">
 
@@ -145802,21 +145810,46 @@
 
     // ─── AUTOPILOT CHANNEL SELECTION MODAL LOGIC ───
     const AUTOPILOT_CHANNELS_STORAGE_KEY = 'affiliate_autopilot_selected_channels';
+    const AUTOPILOT_KNOWN_CHANNELS_KEY = 'affiliate_autopilot_known_channels';
 
     function getAutoPilotSelectedChannelKeys() {
+      const allKeys = (typeof BRANDS_LIST !== "undefined" && Array.isArray(BRANDS_LIST))
+        ? BRANDS_LIST.map(b => b.key)
+        : [];
       try {
         const saved = localStorage.getItem(AUTOPILOT_CHANNELS_STORAGE_KEY);
         if (saved) {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            return parsed;
+            const validParsed = allKeys.length > 0 ? parsed.filter(k => allKeys.includes(k)) : parsed;
+            // Tự động tích thêm các kênh MỚI vừa thêm vào hệ thống (chưa từng có trong known_channels)
+            let known = [];
+            try {
+              const rawKnown = localStorage.getItem(AUTOPILOT_KNOWN_CHANNELS_KEY);
+              if (rawKnown) known = JSON.parse(rawKnown) || [];
+            } catch (_) {}
+            if (!Array.isArray(known) || known.length === 0) {
+              known = [...validParsed];
+            }
+            const brandNewKeys = allKeys.filter(k => !known.includes(k) && !validParsed.includes(k));
+            if (brandNewKeys.length > 0 || validParsed.length !== parsed.length) {
+              const merged = [...validParsed, ...brandNewKeys];
+              localStorage.setItem(AUTOPILOT_CHANNELS_STORAGE_KEY, JSON.stringify(merged));
+              localStorage.setItem(AUTOPILOT_KNOWN_CHANNELS_KEY, JSON.stringify(allKeys));
+              return merged;
+            }
+            if (allKeys.length > 0) {
+              localStorage.setItem(AUTOPILOT_KNOWN_CHANNELS_KEY, JSON.stringify(allKeys));
+            }
+            return validParsed;
           }
         }
       } catch (e) {
         console.warn("Lỗi đọc affiliate_autopilot_selected_channels:", e);
       }
-      if (typeof BRANDS_LIST !== "undefined" && Array.isArray(BRANDS_LIST)) {
-        return BRANDS_LIST.map(b => b.key);
+      if (allKeys.length > 0) {
+        try { localStorage.setItem(AUTOPILOT_KNOWN_CHANNELS_KEY, JSON.stringify(allKeys)); } catch (_) {}
+        return allKeys;
       }
       return [];
     }
@@ -145824,6 +145857,9 @@
     function saveAutoPilotSelectedChannelKeys(keys) {
       try {
         localStorage.setItem(AUTOPILOT_CHANNELS_STORAGE_KEY, JSON.stringify(keys));
+        if (typeof BRANDS_LIST !== "undefined" && Array.isArray(BRANDS_LIST)) {
+          localStorage.setItem(AUTOPILOT_KNOWN_CHANNELS_KEY, JSON.stringify(BRANDS_LIST.map(b => b.key)));
+        }
       } catch (e) {
         console.warn("Lỗi lưu affiliate_autopilot_selected_channels:", e);
       }
@@ -153489,6 +153525,34 @@ function toggleChannelSchedule(brandKey) {
     function updateAllPlatformSummaryBadges() {
       ["facebook", "instagram", "youtube", "threads"].forEach(updatePlatformSummaryBadge);
     }
+
+    async function loadIgReelsLinkMode() {
+      try {
+        const res = await fetch("/api/ig_reels_link_mode");
+        const data = await res.json();
+        const sel = document.getElementById("igReelsLinkModeSelect");
+        if (sel && data && data.mode) {
+          sel.value = data.mode;
+        }
+      } catch (e) {}
+    }
+
+    async function setIgReelsLinkMode(mode) {
+      try {
+        const res = await fetch("/api/ig_reels_link_mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode })
+        });
+        const data = await res.json();
+        const sel = document.getElementById("igReelsLinkModeSelect");
+        if (sel && data && data.mode) {
+          sel.value = data.mode;
+        }
+      } catch (e) {}
+    }
+
+    document.addEventListener("DOMContentLoaded", loadIgReelsLinkMode);
 
     async function setPlatformMode(plat, mode) {
       if (!plat) return;
@@ -188684,7 +188748,12 @@ ${origRowHtml}
             }
           } catch (e) {}
 
-          const detectedProds = _channelAiDetectedProducts[b.key] || [];
+          let detectedProds = _channelAiDetectedProducts[b.key] || [];
+          if ((!detectedProds || detectedProds.length === 0) && typeof _channelMatchedAffiliate !== "undefined" && Array.isArray(_channelMatchedAffiliate[b.key])) {
+            detectedProds = _channelMatchedAffiliate[b.key]
+              .map(m => m && (m.name || m.product_name || m.title || ""))
+              .filter(Boolean);
+          }
           let foundShopeeLinks = [];
           const curIdx = completedShopeeCount + 1;
 
@@ -188717,20 +188786,9 @@ ${origRowHtml}
 
           checkFullAutoAborted();
           if (foundShopeeLinks.length > 0) {
-            setFullAutoStep(3, `[Gán Link ${curIdx}/${totalChannels}] ${b.name}: Đang dán ${foundShopeeLinks.length} link gốc Shopee & tạo Batch Custom Links...`);
             channelOriginLinks[b.key] = [...foundShopeeLinks];
             if (typeof renderOriginTags === "function") renderOriginTags(b.key);
-
-            if (typeof generateBatchCustomLinks === "function") {
-              try {
-                checkFullAutoAborted();
-                await generateBatchCustomLinks(b.key);
-                checkFullAutoAborted();
-              } catch (e) {
-                if (window._abortFullAutoPipeline) throw e;
-                console.warn(`Lỗi tạo Batch Custom Links kênh ${b.key}:`, e);
-              }
-            }
+            setFullAutoStep(3, `[Gán Link ${curIdx}/${totalChannels}] ${b.name}: Đang dán ${foundShopeeLinks.length} link gốc Shopee & tạo Batch Custom Links...`);
           } else {
             if ((!channelOriginLinks[b.key] || channelOriginLinks[b.key].length === 0) && typeof _channelMatchedAffiliate !== "undefined" && Array.isArray(_channelMatchedAffiliate[b.key])) {
               const aiFallbackLinks = _channelMatchedAffiliate[b.key]
@@ -188741,7 +188799,18 @@ ${origRowHtml}
                 if (typeof renderOriginTags === "function") renderOriginTags(b.key);
               }
             }
-            setFullAutoStep(3, `[Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee mới — đã giữ đúng link riêng của video (tránh lấy nhầm link video cũ).`);
+            setFullAutoStep(3, `[Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee mới — dùng link khớp sẵn của video để tạo Batch Custom Links.`);
+          }
+
+          if (channelOriginLinks[b.key] && channelOriginLinks[b.key].length > 0 && typeof generateBatchCustomLinks === "function") {
+            try {
+              checkFullAutoAborted();
+              await generateBatchCustomLinks(b.key);
+              checkFullAutoAborted();
+            } catch (e) {
+              if (window._abortFullAutoPipeline) throw e;
+              console.warn(`Lỗi tạo Batch Custom Links kênh ${b.key}:`, e);
+            }
           }
 
           try {
@@ -194291,53 +194360,13 @@ ${origRowHtml}
 
 
           } else {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            const cntEl = divider.querySelector('.date-divider-count');
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            if (cntEl) cntEl.textContent = `(${group.tasks.length} task)`;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            const lblEl = divider.querySelector('.date-divider-label');
+            if (lblEl) {
+              lblEl.innerHTML = `
+                ${meta.icon} ${meta.text}
+                <span class="date-divider-count">(${group.tasks.length} task)</span>
+              `;
+            }
           }
 
 
@@ -195603,53 +195632,13 @@ ${origRowHtml}
 
 
             } else {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-              const cntEl = histDivider.querySelector('.date-divider-count');
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-              if (cntEl) cntEl.textContent = `(${group.tasks.length} task)`;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+              const lblEl = histDivider.querySelector('.date-divider-label');
+              if (lblEl) {
+                lblEl.innerHTML = `
+                  ${meta.icon} ${meta.text}
+                  <span class="date-divider-count">(${group.tasks.length} task)</span>
+                `;
+              }
             }
 
 
@@ -197755,53 +197744,10 @@ ${origRowHtml}
 
 
             if (pill) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
               pill.className = "ch-status-pill error";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-              pill.textContent = "🛑 Đã hủy đăng";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+              pill.innerHTML = t.id
+                ? `🛑 Đã hủy đăng <button type="button" onclick="retrySingleTask('${t.id}', event)" style="margin-left:6px;background:#ef4444;color:#fff;border:none;border-radius:4px;padding:2px 6px;cursor:pointer;font-size:10px;font-weight:700;">🔁 Đăng lại</button>`
+                : "🛑 Đã hủy đăng";
             }
 
 
@@ -200714,7 +200660,8 @@ ${origRowHtml}
 
 
 
-      const showRetryBtn = (t.status === 'FAILED');
+      const showRetryBtn = canRetryTask(t);
+      const retryBtnLabel = getRetryBtnLabel(t);
 
 
 
@@ -200986,7 +200933,7 @@ ${origRowHtml}
 
 
 
-            ${showRetryBtn ? `<button type="button" class="btn-retry-task" id="retry-btn-${tid}" onclick="retrySingleTask('${tid}', event)">🔁 Đăng lại lỗi</button>` : ''}
+            ${renderTaskRetryButtonsHtml(tid, t, '')}
 
 
 
@@ -201002,6 +200949,7 @@ ${origRowHtml}
 
 
 
+            ${showCancelBtn && !t.redirect_to_adspower ? `<button type="button" class="btn-redirect-adspower" id="adspower-redirect-btn-${tid}" onclick="redirectTaskToAdsPower('${tid}', event)" title="Chuyển ngay sang đăng bằng AdsPower mà không cần chờ hàng đợi API" style="background:rgba(139,92,246,0.22);border:1px solid rgba(167,139,250,0.45);color:#ddd6fe;border-radius:6px;padding:4px 9px;font-size:11.5px;font-weight:700;cursor:pointer;margin-right:6px;">⚡ Đăng qua AdsPower</button>` : (showCancelBtn && t.redirect_to_adspower ? `<button type="button" disabled style="background:rgba(139,92,246,0.14);border:1px solid rgba(167,139,250,0.3);color:#a78bfa;border-radius:6px;padding:4px 9px;font-size:11.5px;font-weight:700;margin-right:6px;opacity:0.85;">⚡ Đang sang AdsPower</button>` : '')}
             ${showCancelBtn ? `<button type="button" class="btn-cancel-task" id="cancel-btn-${tid}" onclick="cancelTask('${tid}', event)">🛑 Hủy đăng</button>` : ''}
 
 
@@ -205354,295 +205302,7 @@ ${origRowHtml}
 
 
 
-      let retryBtn = document.getElementById('retry-btn-' + tid);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      if (t.status === 'FAILED') {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        if (!retryBtn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          const headerRight = card.querySelector('.task-header-right');
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          if (headerRight) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn = document.createElement('button');
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.type = 'button';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.className = 'btn-retry-task';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.id = 'retry-btn-' + tid;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.innerHTML = '🔁 Đăng lại lỗi';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.onclick = (e) => retrySingleTask(tid, e);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            headerRight.insertBefore(retryBtn, headerRight.firstChild);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        } else {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          retryBtn.style.display = 'inline-flex';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      } else if (retryBtn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        retryBtn.style.display = 'none';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      }
+      syncTaskRetryButton(card, tid, t, 'retry-btn-' + tid);
 
 
 
@@ -209466,7 +209126,8 @@ ${origRowHtml}
 
 
 
-      const showRetryBtn = (t.status === 'FAILED');
+      const showRetryBtn = canRetryTask(t);
+      const retryBtnLabel = getRetryBtnLabel(t);
 
 
 
@@ -209786,7 +209447,7 @@ ${origRowHtml}
 
 
 
-            ${showRetryBtn ? `<button type="button" class="btn-retry-task" id="hist-retry-btn-${tid}" onclick="retrySingleTask('${tid}', event)">🔁 Đăng lại lỗi</button>` : ''}
+            ${renderTaskRetryButtonsHtml(tid, t, 'hist-')}
 
 
 
@@ -209802,6 +209463,7 @@ ${origRowHtml}
 
 
 
+            ${showCancelBtn && !t.redirect_to_adspower ? `<button type="button" class="btn-redirect-adspower" id="hist-adspower-redirect-btn-${tid}" onclick="redirectTaskToAdsPower('${tid}', event)" title="Chuyển ngay sang đăng bằng AdsPower mà không cần chờ hàng đợi API" style="background:rgba(139,92,246,0.22);border:1px solid rgba(167,139,250,0.45);color:#ddd6fe;border-radius:6px;padding:4px 9px;font-size:11.5px;font-weight:700;cursor:pointer;margin-right:6px;">⚡ Đăng qua AdsPower</button>` : (showCancelBtn && t.redirect_to_adspower ? `<button type="button" disabled style="background:rgba(139,92,246,0.14);border:1px solid rgba(167,139,250,0.3);color:#a78bfa;border-radius:6px;padding:4px 9px;font-size:11.5px;font-weight:700;margin-right:6px;opacity:0.85;">⚡ Đang sang AdsPower</button>` : '')}
             ${showCancelBtn ? `<button type="button" class="btn-cancel-task" id="hist-cancel-btn-${tid}" onclick="cancelTask('${tid}', event)">🛑 Hủy đăng</button>` : ''}
 
 
@@ -211498,295 +211160,7 @@ ${origRowHtml}
 
 
 
-      let retryBtn = document.getElementById('hist-retry-btn-' + tid);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      if (t.status === 'FAILED') {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        if (!retryBtn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          const headerRight = card.querySelector('.task-header-right');
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          if (headerRight) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn = document.createElement('button');
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.type = 'button';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.className = 'btn-retry-task';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.id = 'hist-retry-btn-' + tid;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.innerHTML = '🔁 Đăng lại lỗi';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            retryBtn.onclick = (e) => retrySingleTask(tid, e);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            headerRight.insertBefore(retryBtn, headerRight.firstChild);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        } else {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          retryBtn.style.display = 'inline-flex';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      } else if (retryBtn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        retryBtn.style.display = 'none';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      }
+      syncTaskRetryButton(card, tid, t, 'hist-retry-btn-' + tid);
 
 
 
@@ -212954,6 +212328,49 @@ ${origRowHtml}
 
 
 
+    async function redirectTaskToAdsPower(tid, event) {
+      if (event) event.stopPropagation();
+      const btn = document.getElementById(`adspower-redirect-btn-${tid}`);
+      const histBtn = document.getElementById(`hist-adspower-redirect-btn-${tid}`);
+      const targetHost = (typeof getAdsPowerTarget === "function") ? getAdsPowerTarget() : "mac";
+      [btn, histBtn].forEach(b => {
+        if (b) {
+          b.disabled = true;
+          b.textContent = "⚡ Đang sang AdsPower...";
+        }
+      });
+      try {
+        const res = await fetch('/api/redirect_task_to_adspower', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ task_id: tid, adspower_target: targetHost })
+        });
+        const data = await res.json();
+        if (data.success) {
+          if (typeof showToast === "function") {
+            showToast(`⚡ Đã chuyển tác vụ #${tid} sang đăng ngay qua AdsPower (${targetHost === "windows" ? "Windows" : "Mac"})!`, "success");
+          }
+          if (typeof fetchAllTasks === "function") fetchAllTasks();
+        } else {
+          if (typeof showToast === "function") showToast("⚠️ " + (data.message || "Không thể chuyển sang AdsPower"), "warning");
+          [btn, histBtn].forEach(b => {
+            if (b) {
+              b.disabled = false;
+              b.textContent = "⚡ Đăng qua AdsPower";
+            }
+          });
+        }
+      } catch (e) {
+        if (typeof showToast === "function") showToast("❌ Lỗi chuyển sang AdsPower: " + e, "error");
+        [btn, histBtn].forEach(b => {
+          if (b) {
+            b.disabled = false;
+            b.textContent = "⚡ Đăng qua AdsPower";
+          }
+        });
+      }
+    }
+
     async function cancelTask(tid, event) {
 
 
@@ -213450,204 +212867,113 @@ ${origRowHtml}
 
 
 
-    // ─── RETRY SINGLE FAILED TASK (CHỈ ĐĂNG LẠI NỀN TẢNG LỖI) ───
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    async function retrySingleTask(tid, event) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      if (event) event.stopPropagation();
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      const btn = event?.target;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-      if (btn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        btn.disabled = true;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        btn.textContent = '⏳ Đang thử lại...';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    function canRetryTask(t) {
+      return !!(t && (t.status === 'FAILED' || t.status === 'CANCELLED'));
+    }
+
+    function getRetryBtnLabel(t) {
+      return (t && t.status === 'CANCELLED') ? '🔁 Đăng lại' : '🔁 Đăng lại lỗi';
+    }
+
+    function formatPlatformDisplayName(p) {
+      const map = {
+        facebook: 'Facebook',
+        youtube: 'YouTube',
+        threads: 'Threads',
+        instagram: 'Instagram',
+        tiktok: 'TikTok',
+        zalo: 'Zalo'
+      };
+      const k = String(p || '').toLowerCase();
+      return map[k] || p;
+    }
+
+    function getTaskRetryPlatforms(t) {
+      if (!t) return [];
+      const succ = new Set((t.successful_platforms || []).map(p => String(p).toLowerCase()));
+      let list = Array.from(new Set((t.failed_platforms || []).map(p => String(p).toLowerCase()))).filter(p => p && !succ.has(p));
+      if (!list.length && t.status === 'CANCELLED') {
+        list = Array.from(new Set((t.platforms || []).map(p => String(p).toLowerCase()))).filter(p => p && !succ.has(p));
       }
+      return list;
+    }
 
+    function renderTaskRetryButtonsInnerHtml(tid, t, prefix = '') {
+      const plats = getTaskRetryPlatforms(t);
+      if (plats.length === 1) {
+        const p = plats[0];
+        return `<button type="button" class="btn-retry-task" id="${prefix}retry-btn-${tid}" onclick="retrySingleTask('${tid}', event, ['${p}'])">🔁 Đăng lại ${formatPlatformDisplayName(p)}</button>`;
+      }
+      if (plats.length > 1) {
+        const perPlatBtns = plats.map(p =>
+          `<button type="button" class="btn-retry-task" id="${prefix}retry-btn-${tid}-${p}" onclick="retrySingleTask('${tid}', event, ['${p}'])">🔁 Đăng lại ${formatPlatformDisplayName(p)}</button>`
+        ).join('');
+        return perPlatBtns + `<button type="button" class="btn-retry-task" id="${prefix}retry-btn-${tid}" onclick="retrySingleTask('${tid}', event)" title="Đăng lại tất cả nền tảng lỗi">🔁 Tất cả</button>`;
+      }
+      return `<button type="button" class="btn-retry-task" id="${prefix}retry-btn-${tid}" onclick="retrySingleTask('${tid}', event)">${getRetryBtnLabel(t)}</button>`;
+    }
 
+    function renderTaskRetryButtonsHtml(tid, t, prefix = '') {
+      if (!canRetryTask(t)) return '';
+      const sig = `${t.status || ''}:${getTaskRetryPlatforms(t).join(',')}`;
+      return `<span class="retry-btn-group" id="${prefix}retry-group-${tid}" data-sig="${sig}" style="display:inline-flex;gap:5px;flex-wrap:wrap;align-items:center;">${renderTaskRetryButtonsInnerHtml(tid, t, prefix)}</span>`;
+    }
 
+    function syncTaskRetryButton(card, tid, t, btnId) {
+      const prefix = String(btnId || '').startsWith('hist-') ? 'hist-' : '';
+      const groupId = `${prefix}retry-group-${tid}`;
+      let group = document.getElementById(groupId);
+      if (canRetryTask(t)) {
+        const sig = `${t.status || ''}:${getTaskRetryPlatforms(t).join(',')}`;
+        if (!group) {
+          const legacyBtn = document.getElementById(btnId);
+          if (legacyBtn) legacyBtn.remove();
+          const headerRight = card.querySelector('.task-header-right');
+          if (headerRight) {
+            group = document.createElement('span');
+            group.className = 'retry-btn-group';
+            group.id = groupId;
+            group.dataset.sig = sig;
+            group.style.cssText = 'display:inline-flex;gap:5px;flex-wrap:wrap;align-items:center;';
+            group.innerHTML = renderTaskRetryButtonsInnerHtml(tid, t, prefix);
+            headerRight.insertBefore(group, headerRight.firstChild);
+          }
+        } else {
+          const hasDisabled = !!group.querySelector('button:disabled');
+          if (!hasDisabled && group.dataset.sig !== sig) {
+            group.innerHTML = renderTaskRetryButtonsInnerHtml(tid, t, prefix);
+            group.dataset.sig = sig;
+          }
+          group.style.display = 'inline-flex';
+        }
+      } else if (group) {
+        group.style.display = 'none';
+      }
+    }
 
-
-
-
-
-
-
-
-
-
-
-
+    // ─── RETRY SINGLE FAILED TASK (CHỈ ĐĂNG LẠI NỀN TẢNG LỖI) ───
+    async function retrySingleTask(tid, event, targetPlatforms = null) {
+      if (event) event.stopPropagation();
+      const btn = event?.target;
+      const origText = (btn && btn.textContent) ? btn.textContent : '🔁 Đăng lại lỗi';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ Đang thử lại...';
+      }
       try {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        const bodyPayload = {
+          task_id: tid,
+          upload_modes: getPlatformUploadModes((window._allTasksCache && window._allTasksCache[tid] && window._allTasksCache[tid].brand_key) || undefined),
+          threads_upload_mode: getPlatformUploadMode("threads", (window._allTasksCache && window._allTasksCache[tid] && window._allTasksCache[tid].brand_key) || undefined),
+          adspower_target: getAdsPowerTarget()
+        };
+        if (Array.isArray(targetPlatforms) && targetPlatforms.length > 0) {
+          bodyPayload.platforms = targetPlatforms;
+        }
         const res = await fetch('/api/retry_failed_tasks', {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
           method: 'POST',
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
           headers: {'Content-Type': 'application/json'},
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          body: JSON.stringify({
-            task_id: tid,
-            upload_modes: getPlatformUploadModes((window._allTasksCache && window._allTasksCache[tid] && window._allTasksCache[tid].brand_key) || undefined),
-            threads_upload_mode: getPlatformUploadMode("threads", (window._allTasksCache && window._allTasksCache[tid] && window._allTasksCache[tid].brand_key) || undefined),
-            adspower_target: getAdsPowerTarget()
-          })
+          body: JSON.stringify(bodyPayload)
         });
 
 
@@ -213825,165 +213151,15 @@ ${origRowHtml}
 
 
           if (btn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
             btn.disabled = false;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            btn.textContent = '🔁 Đăng lại lỗi';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            btn.textContent = origText;
           }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
       } catch (err) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         alert('Lỗi kết nối máy chủ: ' + err);
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         if (btn) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
           btn.disabled = false;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-          btn.textContent = '🔁 Đăng lại lỗi';
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+          btn.textContent = origText;
         }
 
 
@@ -292942,24 +292118,105 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
       updateAdsPowerTargetUI();
     }
 
-    async function checkWindowsStatus() {
+    window._currentWindowsIp = window._currentWindowsIp || "192.168.1.3";
+
+    function _renderWindowsLabelHtml(ip) {
+      const showIp = ip || window._currentWindowsIp || "192.168.1.3";
+      return `<span style="color:#60a5fa;">🪟 Windows (${showIp})</span>`;
+    }
+
+    async function promptEditWindowsIp(ev) {
+      if (ev) ev.stopPropagation();
+      const curIp = window._currentWindowsIp || "192.168.1.3";
+      const val = window.prompt("Nhập địa chỉ IP máy Windows đang chạy cổng 5000 (ví dụ: 192.168.1.15):", curIp);
+      if (!val || !val.trim()) return;
       const dot = document.getElementById("adspowerTargetDot");
       if (dot) {
         dot.className = "target-status-dot checking";
-        dot.title = "Đang kiểm tra kết nối tới máy Windows (192.168.1.3:5000)...";
+        dot.title = `Đang thử kết nối tới ${val.trim()}:5000...`;
+      }
+      try {
+        const res = await fetch("/api/windows_bridge_ip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ip: val.trim() })
+        });
+        const d = await res.json();
+        if (d.ip) {
+          window._currentWindowsIp = d.ip;
+          const label = document.getElementById("adspowerTargetLabel");
+          if (label && getAdsPowerTarget() === "windows") {
+            label.innerHTML = _renderWindowsLabelHtml(d.ip);
+          }
+        }
+        await checkWindowsStatus();
+        if (typeof showToast === "function") {
+          showToast(d.online ? `✅ Đã kết nối máy Windows tại ${d.ip}:5000` : `⚠️ Đã lưu IP ${d.ip}, nhưng hiện chưa ping được cổng 5000`, d.online ? "success" : "warning");
+        }
+      } catch (e) {
+        if (typeof showToast === "function") showToast("❌ Lỗi cập nhật IP Windows: " + e, "error");
+      }
+    }
+
+    async function scanWindowsIpInLan(ev) {
+      if (ev) ev.stopPropagation();
+      const btn = document.getElementById("btnScanWinIp");
+      const dot = document.getElementById("adspowerTargetDot");
+      if (btn) { btn.disabled = true; btn.textContent = "⏳"; }
+      if (dot) {
+        dot.className = "target-status-dot checking";
+        dot.title = "Đang tự động quét mạng LAN tìm máy Windows (cổng 5000)...";
+      }
+      try {
+        const res = await fetch("/api/windows_bridge_discover", { method: "POST" });
+        const d = await res.json();
+        if (d.found && d.ip) {
+          window._currentWindowsIp = d.ip;
+          const label = document.getElementById("adspowerTargetLabel");
+          if (label && getAdsPowerTarget() === "windows") {
+            label.innerHTML = _renderWindowsLabelHtml(d.ip);
+          }
+          await checkWindowsStatus();
+          if (typeof showToast === "function") showToast(`✅ Đã tự tìm thấy Windows tại ${d.ip}:5000!`, "success");
+        } else {
+          await checkWindowsStatus();
+          if (typeof showToast === "function") showToast(d.message || "⚠️ Không tìm thấy máy Windows nào đang bật cổng 5000 trong LAN.", "warning");
+        }
+      } catch (e) {
+        if (typeof showToast === "function") showToast("❌ Lỗi quét LAN: " + e, "error");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "🔍"; }
+      }
+    }
+
+    async function checkWindowsStatus() {
+      const dot = document.getElementById("adspowerTargetDot");
+      const curIp = window._currentWindowsIp || "192.168.1.3";
+      if (dot) {
+        dot.className = "target-status-dot checking";
+        dot.title = `Đang kiểm tra kết nối tới máy Windows (${curIp}:5000)...`;
       }
       try {
         const res = await fetch("/api/windows_bridge_status");
         const d = await res.json();
+        if (d.ip) {
+          window._currentWindowsIp = d.ip;
+          const label = document.getElementById("adspowerTargetLabel");
+          if (label && getAdsPowerTarget() === "windows") {
+            label.innerHTML = _renderWindowsLabelHtml(d.ip);
+          }
+        }
+        const activeIp = d.ip || curIp;
         if (d.online) {
           if (dot) {
             dot.className = "target-status-dot online";
-            const pCnt = (d.adspower_ports_online || []).length; dot.title = "Đã kết nối Windows AdsPower Worker (192.168.1.3)" + (pCnt ? ` - Đang mở ${pCnt} AdsPower` : " - Sẵn sàng tự bật AdsPower khi đăng");
+            const pCnt = (d.adspower_ports_online || []).length;
+            dot.title = `Đã kết nối Windows AdsPower Worker (${activeIp})` + (pCnt ? ` - Đang mở ${pCnt} AdsPower` : " - Sẵn sàng tự bật AdsPower khi đăng");
           }
         } else {
           if (dot) {
             dot.className = "target-status-dot offline";
-            dot.title = "Không thể kết nối máy Windows (192.168.1.3:5000). Vui lòng đảm bảo máy Windows đang bật!";
+            dot.title = `Không thể kết nối máy Windows (${activeIp}:5000). Bấm ✏️ để nhập IP hoặc 🔍 để tự quét LAN!`;
           }
         }
       } catch (e) {
@@ -292975,10 +292232,12 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
       const toggle = document.getElementById("toggleAdsPowerTarget");
       const label = document.getElementById("adspowerTargetLabel");
       const dot = document.getElementById("adspowerTargetDot");
+      const quickCtrls = document.getElementById("winIpQuickControls");
       if (toggle) toggle.checked = (target === "windows");
+      if (quickCtrls) quickCtrls.style.display = (target === "windows" ? "inline-flex" : "none");
       if (label) {
         label.innerHTML = target === "windows"
-          ? '<span style="color:#60a5fa;">🪟 Windows (192.168.1.3)</span>'
+          ? _renderWindowsLabelHtml(window._currentWindowsIp)
           : '<span style="color:#10b981;">🍏 Mac (Cục bộ)</span>';
       }
       if (target === "windows") {

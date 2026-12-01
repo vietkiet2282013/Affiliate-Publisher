@@ -16,8 +16,10 @@ import sys
 import time
 import json
 import uuid
+import socket
 import base64
 import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import OrderedDict
 from typing import Dict, Any, Optional, List, Tuple
 
@@ -30,16 +32,113 @@ elif os.path.exists(r"C:\Affiliate"):
 else:
     AFFILIATE_ROOT = _parent_cand
 
-WINDOWS_IP = os.environ.get("WINDOWS_BRIDGE_IP", "192.168.1.3")
-WINDOWS_PORT = int(os.environ.get("WINDOWS_BRIDGE_PORT", "5000"))
+WINDOWS_BRIDGE_CFG_PATH = os.path.join(BASE_DIR, "POST", "config", "windows_bridge_config.json")
+
+
+def _load_saved_windows_endpoint() -> Tuple[str, int]:
+    default_ip = os.environ.get("WINDOWS_BRIDGE_IP", "192.168.1.3")
+    default_port = int(os.environ.get("WINDOWS_BRIDGE_PORT", "5000"))
+    try:
+        if os.path.exists(WINDOWS_BRIDGE_CFG_PATH):
+            with open(WINDOWS_BRIDGE_CFG_PATH, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if isinstance(cfg, dict):
+                ip = str(cfg.get("windows_ip") or "").strip()
+                port = int(cfg.get("windows_port") or default_port)
+                if ip:
+                    return ip, port
+    except Exception:
+        pass
+    return default_ip, default_port
+
+
+WINDOWS_IP, WINDOWS_PORT = _load_saved_windows_endpoint()
 WINDOWS_BASE_URL = f"http://{WINDOWS_IP}:{WINDOWS_PORT}"
+_LAST_AUTO_DISCOVER_TS = 0.0
+_AUTO_DISCOVER_COOLDOWN_SEC = 15.0
 
 # 3 kenh nay dung Trinh duyet Native tren Mac cho Zalo (Chrome/Firefox/Edge via osascript), KHONG dung AdsPower
 ZALO_MAC_NATIVE_CHANNELS = {"review_that_viec_that", "noi_that_dung_that", "dung_roi_moi_noi"}
 
 
-def check_windows_connection(timeout: float = 1.5) -> Dict[str, Any]:
+def set_windows_ip(new_ip: str, new_port: Optional[int] = None) -> Tuple[str, int]:
+    """Cap nhat va luu IP/Port may Windows xuong file config de giu ben vung qua cac lan khoi dong."""
+    global WINDOWS_IP, WINDOWS_PORT, WINDOWS_BASE_URL
+    clean_ip = str(new_ip or "").strip().replace("http://", "").replace("https://", "").split("/")[0].split(":")[0].strip()
+    if not clean_ip:
+        return WINDOWS_IP, WINDOWS_PORT
+    WINDOWS_IP = clean_ip
+    if new_port is not None:
+        WINDOWS_PORT = int(new_port)
+    WINDOWS_BASE_URL = f"http://{WINDOWS_IP}:{WINDOWS_PORT}"
+    try:
+        os.makedirs(os.path.dirname(WINDOWS_BRIDGE_CFG_PATH), exist_ok=True)
+        with open(WINDOWS_BRIDGE_CFG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"windows_ip": WINDOWS_IP, "windows_port": WINDOWS_PORT, "updated_at": int(time.time())}, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    return WINDOWS_IP, WINDOWS_PORT
+
+
+def _get_local_lan_prefixes() -> List[str]:
+    prefixes = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.3)
+        s.connect(("8.8.8.8", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+        parts = local_ip.split(".")
+        if len(parts) == 4:
+            prefixes.append(".".join(parts[:3]) + ".")
+    except Exception:
+        pass
+    for pfx in ("192.168.1.", "192.168.0."):
+        if pfx not in prefixes:
+            prefixes.append(pfx)
+    return prefixes[:2]
+
+
+def discover_windows_ip_in_lan(port: Optional[int] = None, timeout: float = 0.45) -> Optional[Dict[str, Any]]:
+    """Quet nhanh mang LAN (~1-2s) tim may Windows dang chay cong 5000."""
+    target_port = int(port or WINDOWS_PORT)
+    prefixes = _get_local_lan_prefixes()
+    candidates = []
+    for pfx in prefixes:
+        for i in range(1, 255):
+            candidates.append(f"{pfx}{i}")
+
+    def _probe(ip: str):
+        try:
+            r = requests.get(f"http://{ip}:{target_port}/api/ping_windows", timeout=timeout)
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and (data.get("machine") == "windows" or data.get("os") == "win32"):
+                    return {
+                        "online": True,
+                        "ip": ip,
+                        "port": target_port,
+                        "mode": data.get("mode", "worker"),
+                        "adspower_ports_online": data.get("adspower_ports_online", []),
+                        "data": data,
+                    }
+        except Exception:
+            pass
+        return None
+
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        futures = [pool.submit(_probe, ip) for ip in candidates]
+        for fut in as_completed(futures):
+            res = fut.result()
+            if res and res.get("online"):
+                set_windows_ip(res["ip"], target_port)
+                return res
+    return None
+
+
+def check_windows_connection(timeout: float = 1.5, auto_discover: bool = False) -> Dict[str, Any]:
     """Kiem tra Windows AdsPower Worker co online va san sang nhan task hay khong."""
+    global _LAST_AUTO_DISCOVER_TS
     try:
         r = requests.get(f"{WINDOWS_BASE_URL}/api/ping_windows", timeout=timeout)
         if r.status_code == 200:
@@ -53,6 +152,14 @@ def check_windows_connection(timeout: float = 1.5) -> Dict[str, Any]:
                 "data": data
             }
     except Exception as e:
+        if auto_discover and sys.platform != "win32":
+            now = time.time()
+            if now - _LAST_AUTO_DISCOVER_TS >= _AUTO_DISCOVER_COOLDOWN_SEC:
+                _LAST_AUTO_DISCOVER_TS = now
+                found = discover_windows_ip_in_lan(WINDOWS_PORT, timeout=0.45)
+                if found:
+                    found["auto_discovered"] = True
+                    return found
         return {"online": False, "ip": WINDOWS_IP, "port": WINDOWS_PORT, "error": str(e)}
     return {"online": False, "ip": WINDOWS_IP, "port": WINDOWS_PORT}
 
@@ -184,6 +291,7 @@ def execute_adspower_platforms_on_windows(
     is_manual: bool = False,
     tiktok_as_draft: bool = False,
     schedule_time: Optional[str] = None,
+    caption_map: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Gui cac nen tang dung AdsPower sang Windows AdsPower Worker de chay,
@@ -238,6 +346,7 @@ def execute_adspower_platforms_on_windows(
         "adspower_id": adspower_id,
         "title": title,
         "caption": caption,
+        "caption_map": caption_map or {},
         "platforms": win_platforms,
         "youtube_tags": youtube_tags,
         "comments_map": comments_map,
@@ -351,8 +460,41 @@ def register_remote_bridge_routes(app):
     if "/api/windows_bridge_status" not in existing_rules:
         @app.route("/api/windows_bridge_status", methods=["GET"])
         def windows_bridge_status():
-            status = check_windows_connection(timeout=1.5)
+            auto_disc = request.args.get("auto_discover", "1") != "0"
+            status = check_windows_connection(timeout=1.5, auto_discover=auto_disc)
             return jsonify(status)
+
+    if "/api/windows_bridge_ip" not in existing_rules:
+        @app.route("/api/windows_bridge_ip", methods=["POST"])
+        def windows_bridge_ip():
+            payload = request.get_json(silent=True) or request.json or {}
+            new_ip = str(payload.get("ip") or "").strip()
+            new_port = payload.get("port")
+            if not new_ip:
+                return jsonify({"success": False, "message": "Vui lòng nhập địa chỉ IP máy Windows!"}), 400
+            clean_ip, clean_port = set_windows_ip(new_ip, int(new_port) if new_port else None)
+            status = check_windows_connection(timeout=2.0, auto_discover=False)
+            status["success"] = True
+            status["ip"] = clean_ip
+            status["port"] = clean_port
+            return jsonify(status)
+
+    if "/api/windows_bridge_discover" not in existing_rules:
+        @app.route("/api/windows_bridge_discover", methods=["POST"])
+        def windows_bridge_discover():
+            found = discover_windows_ip_in_lan(WINDOWS_PORT, timeout=0.5)
+            if found:
+                found["success"] = True
+                found["found"] = True
+                return jsonify(found)
+            return jsonify({
+                "success": True,
+                "found": False,
+                "online": False,
+                "ip": WINDOWS_IP,
+                "port": WINDOWS_PORT,
+                "message": f"Không tìm thấy máy Windows nào đang bật cổng {WINDOWS_PORT} trong mạng LAN!"
+            })
 
 
 def _load_brands_map_for_open() -> Dict[str, Any]:

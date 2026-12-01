@@ -1068,6 +1068,65 @@ TASKS_STORAGE_PATH = os.path.join(POST_DIR, "config", "upload_tasks_history.json
 
 
 
+def _infer_successful_platforms_from_task(task_obj):
+    """Suy ra các nền tảng đã đăng thành công từ successful_platforms, results và logs."""
+    if not isinstance(task_obj, dict):
+        return set()
+    succ = set(str(p).strip().lower() for p in (task_obj.get("successful_platforms") or []) if p)
+    res = task_obj.get("results") or {}
+    if isinstance(res, dict):
+        for k, val in res.items():
+            kl = str(k).strip().lower()
+            if kl in ("facebook", "youtube", "threads", "instagram", "tiktok", "zalo"):
+                sval = str(val or "").lower()
+                if sval and ("lỗi" not in sval and "thất bại" not in sval and "❌" not in sval):
+                    succ.add(kl)
+    logs_blob = "\n".join(str(x) for x in (task_obj.get("logs") or []))
+    succ_markers = {
+        "facebook": (
+            "✅ Facebook Reels thành công",
+            "✅ Facebook Reels (AdsPower) thành công",
+            "✅ ĐÃ ĐĂNG FACEBOOK REEL THÀNH CÔNG",
+            "✅ [Facebook AdsPower]",
+        ),
+        "youtube": (
+            "✅ YouTube Shorts thành công",
+            "✅ YouTube Shorts (AdsPower) thành công",
+            "✅ ĐÃ ĐĂNG YOUTUBE SHORTS THÀNH CÔNG",
+            "✅ ĐÃ TẢI LÊN & LÊN LỊCH YOUTUBE THÀNH CÔNG",
+            "✅ [YouTube AdsPower]",
+        ),
+        "threads": (
+            "✅ Threads Video thành công",
+            "✅ Threads Video (AdsPower) thành công",
+            "✅ ĐÃ ĐĂNG THREADS THÀNH CÔNG",
+            "✅ [Threads AdsPower]",
+        ),
+        "instagram": (
+            "✅ Instagram Reels thành công",
+            "✅ Instagram Reel thành công",
+            "✅ Instagram Reels (AdsPower) thành công",
+            "✅ Instagram Reels (AdsPower Windows) thành công",
+            "✅ ĐÃ ĐĂNG INSTAGRAM REEL THÀNH CÔNG",
+            "✅ [Instagram AdsPower]",
+        ),
+        "tiktok": (
+            "✅ TikTok Studio:",
+            "✅ Đã lưu bản nháp thành công trên TikTok Studio",
+            "✅ TikTok thành công",
+            "✅ ĐÃ GỬI YÊU CẦU ĐĂNG VIDEO LÊN TIKTOK THÀNH CÔNG",
+        ),
+        "zalo": (
+            "✅ Zalo Creator:",
+            "✅ [Zalo Video Native]",
+        ),
+    }
+    for pname, markers in succ_markers.items():
+        if any(m in logs_blob for m in markers):
+            succ.add(pname)
+    return succ
+
+
 def load_persisted_tasks():
 
 
@@ -1308,6 +1367,23 @@ def load_persisted_tasks():
 
 
 
+                    if v.get("status") in ("RUNNING", "QUEUED") or "server khởi động lại" in str(v.get("progress_detail") or ""):
+                        _was_active = v.get("status") in ("RUNNING", "QUEUED")
+                        v["status"] = "FAILED"
+                        _all_p = v.get("platforms") or (v.get("params") or {}).get("platforms") or []
+                        _succ_p = _infer_successful_platforms_from_task(v)
+                        if _succ_p:
+                            v["successful_platforms"] = [p for p in _all_p if p in _succ_p] or sorted(_succ_p)
+                        _rem_fail = [p for p in _all_p if p not in _succ_p]
+                        v["failed_platforms"] = _rem_fail or list(_all_p)
+                        v["progress_detail"] = "Tiến trình bị ngắt do server khởi động lại (bấm Đăng lại lỗi để tiếp tục)"
+                        if _was_active:
+                            v.setdefault("logs", []).append("⚠️ Tiến trình bị ngắt do server khởi động lại — hãy bấm 'Đăng lại lỗi' để chạy tiếp!")
+                    elif v.get("status") == "CANCELLED":
+                        _all_p = v.get("platforms") or (v.get("params") or {}).get("platforms") or []
+                        _succ_p = _infer_successful_platforms_from_task(v)
+                        if _succ_p:
+                            v["successful_platforms"] = [p for p in _all_p if p in _succ_p] or sorted(_succ_p)
                     tasks[k] = v
 
 
@@ -10656,22 +10732,8 @@ CHANNEL_SUB_ID3 = {
 
 
 
-    "yeu_da_hon_bo": "yeudahonbo"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    "yeu_da_hon_bo": "yeudahonbo",
+    "tram_sac_tam_hon": "tramsactamhon"
 }
 
 
@@ -23401,22 +23463,117 @@ brand_locks_mutex = threading.Lock()
 
 
 instagram_upload_lock = threading.Lock()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 last_instagram_finish_time = 0.0
+redirect_adspower_tasks = set()
+active_task_threads = set()
+
+
+def _run_instagram_adspower_upload(
+    task_id, task, brand_key, brand_name, b_data, video_path, title, caption,
+    comments_list_ig, comments_list, adspower_target, results, successful_platforms, failed_platforms, task_log
+):
+    """Chạy đăng Instagram Reels qua AdsPower (Mac cục bộ hoặc Windows Worker tùy adspower_target)."""
+    adspower_id = b_data.get("adspower_id")
+    if not adspower_id:
+        results["Instagram"] = "Thất bại: Kênh chưa cấu hình adspower_id"
+        failed_platforms.append("instagram")
+        task["logs"].append("  ❌ Instagram: Kênh chưa cấu hình AdsPower Profile ID!")
+        return
+
+    ig_caption, ig_cmts_to_post = apply_ig_reels_link_mode(caption, comments_list_ig, comments_list)
+    target_host = str(adspower_target or (task.get("params") or {}).get("adspower_target") or "mac").lower().strip()
+    if target_host == "windows":
+        try:
+            from remote_bridge import execute_adspower_platforms_on_windows
+            res_win = execute_adspower_platforms_on_windows(
+                task_id=task_id,
+                task=task,
+                cancelled_tasks=cancelled_tasks,
+                brand_key=brand_key,
+                brand_name=brand_name,
+                adspower_id=adspower_id,
+                mac_video_path=video_path,
+                title=title,
+                caption=ig_caption,
+                win_platforms=["instagram"],
+                comments_map={"instagram": ig_cmts_to_post},
+                expected_usernames={"instagram": b_data.get("instagram", {}).get("username")},
+                youtube_tags=[],
+                privacy="public",
+                is_manual=False,
+                tiktok_as_draft=False,
+                schedule_time=None,
+            )
+            if "instagram" in (res_win.get("successful_platforms") or []):
+                results["Instagram"] = (res_win.get("results") or {}).get("Instagram") or "Đã đăng qua AdsPower Windows (Instagram Reels)"
+                successful_platforms.append("instagram")
+                task["logs"].append("  ✅ Instagram Reels (AdsPower Windows) thành công!")
+            else:
+                err_m = (res_win.get("results") or {}).get("Instagram") or "Lỗi AdsPower Windows"
+                results["Instagram"] = err_m
+                failed_platforms.append("instagram")
+                task["logs"].append(f"  ❌ Instagram Reels (AdsPower Windows) thất bại: {err_m}")
+            return
+        except Exception as _ew:
+            results["Instagram"] = f"Lỗi AdsPower Windows: {_ew}"
+            failed_platforms.append("instagram")
+            task["logs"].append(f"  ❌ Ngoại lệ Instagram AdsPower Windows: {_ew}")
+            return
+
+    try:
+        from adspower_manual_poster import AdsPowerManualPoster
+        poster = AdsPowerManualPoster()
+        ig_clicked_ev = threading.Event()
+        poster_done_ev = threading.Event()
+        poster_state = {"clicked": False, "res": None, "err": None}
+
+        def _on_ig_clicked():
+            poster_state["clicked"] = True
+            ig_clicked_ev.set()
+
+        def _bg_ig_post():
+            try:
+                poster_state["res"] = poster.post_all(
+                    profile_id=adspower_id,
+                    video_path=video_path,
+                    title=title,
+                    caption=ig_caption,
+                    platforms=["instagram"],
+                    comments_map={"instagram": ig_cmts_to_post},
+                    privacy="public",
+                    expected_username=b_data.get("instagram", {}).get("username"),
+                    progress_cb=lambda pct, msg: task["logs"].append(f"  [AdsPower IG {pct}%] {msg}"),
+                    on_instagram_clicked_cb=_on_ig_clicked,
+                )
+            except Exception as _bg_e:
+                poster_state["err"] = str(_bg_e)
+            finally:
+                poster_done_ev.set()
+                ig_clicked_ev.set()
+
+        threading.Thread(target=_bg_ig_post, daemon=True).start()
+        ig_clicked_ev.wait(timeout=360)
+
+        if poster_state["clicked"]:
+            results["Instagram"] = "Đã bấm đăng qua AdsPower (Instagram Reels) — đang đợi hoàn tất tải để tự đóng tab"
+            successful_platforms.append("instagram")
+            task["logs"].append("  ✅ Instagram Reels (AdsPower) thành công ngay khi bấm nút đăng!")
+        else:
+            poster_done_ev.wait(timeout=15)
+            res_ig = poster_state["res"]
+            if res_ig and res_ig.get("success"):
+                results["Instagram"] = "Đã đăng qua AdsPower (Instagram Reels)"
+                successful_platforms.append("instagram")
+                task["logs"].append("  ✅ Instagram Reels (AdsPower) thành công!")
+            else:
+                err_m = poster_state["err"] or (res_ig.get("message") if isinstance(res_ig, dict) else None) or "Lỗi AdsPower"
+                results["Instagram"] = f"Thất bại (AdsPower): {err_m}"
+                failed_platforms.append("instagram")
+                task["logs"].append(f"  ❌ Instagram Reels (AdsPower) thất bại: {err_m}")
+    except Exception as _eig:
+        results["Instagram"] = f"Lỗi AdsPower: {_eig}"
+        failed_platforms.append("instagram")
+        task["logs"].append(f"  ❌ Ngoại lệ Instagram AdsPower: {_eig}")
 
 
 
@@ -23593,37 +23750,9 @@ def run_upload_task(task_id, params):
 
 
     if not task:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         return
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    active_task_threads.add(task_id)
     task["params"] = params
 
 
@@ -31892,12 +32021,14 @@ def _execute_upload_task(task_id, params):
             is_manual=False
         )
         if win_adspower_plats:
+            ig_caption_win, ig_cmts_win = apply_ig_reels_link_mode(caption, comments_list_ig, comments_list)
             win_comments_map = {
-                "instagram": comments_list_ig or comments_list or [],
+                "instagram": ig_cmts_win,
                 "threads": comments_list_th or comments_list or [],
                 "facebook": comments_list_fb or comments_list or [],
                 "youtube": comments_list_yt or comments_list or [],
             }
+            win_caption_map = {"instagram": ig_caption_win}
             win_expected_users = {
                 "instagram": b_data.get("instagram", {}).get("username"),
                 "threads": b_data.get("threads", {}).get("username"),
@@ -31913,7 +32044,7 @@ def _execute_upload_task(task_id, params):
                 adspower_id=b_data.get("adspower_id") or "",
                 mac_video_path=video_path,
                 title=title,
-                caption=caption,
+                caption=ig_caption_win if win_adspower_plats == ["instagram"] else caption,
                 win_platforms=win_adspower_plats,
                 comments_map=win_comments_map,
                 expected_usernames=win_expected_users,
@@ -31921,7 +32052,8 @@ def _execute_upload_task(task_id, params):
                 privacy="public",
                 is_manual=False,
                 tiktok_as_draft=tiktok_as_draft_flag,
-                schedule_time=schedule_time if is_scheduled else None
+                schedule_time=schedule_time if is_scheduled else None,
+                caption_map=win_caption_map,
             )
             results.update(win_res.get("results") or {})
             for _sp in (win_res.get("successful_platforms") or []):
@@ -38007,7 +38139,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-                    "caption": caption,
+                    "caption": apply_ig_reels_link_mode(caption, comments_list_ig)[0],
 
 
 
@@ -38023,7 +38155,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-                    "comment": "\n".join(comments_list_ig),
+                    "comment": "\n".join(apply_ig_reels_link_mode(caption, comments_list_ig)[1]),
 
 
 
@@ -38269,40 +38401,11 @@ def _execute_upload_task(task_id, params):
             if ig_mode == "adspower":
                 task["logs"].append("🚀 [Instagram] Đang đăng video qua trình duyệt AdsPower...")
                 task["progress_detail"] = "Instagram Reels (AdsPower)"
-                adspower_id = b_data.get("adspower_id")
-                if not adspower_id:
-                    results["Instagram"] = "Thất bại: Kênh chưa cấu hình adspower_id"
-                    failed_platforms.append("instagram")
-                    task["logs"].append("  ❌ Instagram: Kênh chưa cấu hình AdsPower Profile ID!")
-                else:
-                    try:
-                        from adspower_manual_poster import AdsPowerManualPoster
-                        poster = AdsPowerManualPoster()
-                        ig_cmts = comments_list_ig or comments_list or []
-                        res_ig = poster.post_all(
-                            profile_id=adspower_id,
-                            video_path=video_path,
-                            title=title,
-                            caption=caption,
-                            platforms=["instagram"],
-                            comments_map={"instagram": ig_cmts},
-                            privacy="public",
-                            expected_username=b_data.get("instagram", {}).get("username"),
-                            progress_cb=lambda pct, msg: task["logs"].append(f"  [AdsPower IG {pct}%] {msg}")
-                        )
-                        if res_ig and res_ig.get("success"):
-                            results["Instagram"] = "Đã đăng qua AdsPower (Instagram Reels)"
-                            successful_platforms.append("instagram")
-                            task["logs"].append("  ✅ Instagram Reels (AdsPower) thành công!")
-                        else:
-                            err_m = (res_ig.get("message") if isinstance(res_ig, dict) else None) or "Lỗi AdsPower"
-                            results["Instagram"] = f"Thất bại (AdsPower): {err_m}"
-                            failed_platforms.append("instagram")
-                            task["logs"].append(f"  ❌ Instagram Reels (AdsPower) thất bại: {err_m}")
-                    except Exception as _eig:
-                        results["Instagram"] = f"Lỗi AdsPower: {_eig}"
-                        failed_platforms.append("instagram")
-                        task["logs"].append(f"  ❌ Ngoại lệ Instagram AdsPower: {_eig}")
+                target_now = str(adspower_target or (task.get("params") or {}).get("adspower_target") or "mac").lower().strip()
+                _run_instagram_adspower_upload(
+                    task_id, task, brand_key, brand_name, b_data, video_path, title, caption,
+                    [], comments_list, target_now, results, successful_platforms, failed_platforms, task_log
+                )
             else:
 
 
@@ -38383,375 +38486,52 @@ def _execute_upload_task(task_id, params):
 
 
 
-                # Sử dụng instagram_upload_lock để đảm bảo chỉ 1 kênh đăng Instagram tại 1 thời điểm
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                with instagram_upload_lock:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    global last_instagram_finish_time
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    import time as _time
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    # Kiểm tra hủy tác vụ trong khi chờ đến lượt
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                # Sử dụng instagram_upload_lock không chặn cứng để hỗ trợ chuyển ngay sang AdsPower nếu user yêu cầu
+                should_redirect_ig_adspower = False
+                acquired_ig_lock = False
+                import time as _time
+                while True:
                     if task_id in cancelled_tasks:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                         task["status"] = "CANCELLED"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                         task["progress_detail"] = "Đã hủy bởi người dùng"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                         task["logs"].append("🛑 Tác vụ đã được người dùng nhấn HỦY ĐĂNG trong lúc chờ Instagram!")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                         return
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    # Nếu kênh trước vừa đăng xong, giãn cách an toàn 60 giây (1 phút)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    now_ts = _time.time()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    time_since_last = now_ts - last_instagram_finish_time
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                    if last_instagram_finish_time > 0 and time_since_last < INSTAGRAM_DELAY_SECONDS:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        wait_sec = int(INSTAGRAM_DELAY_SECONDS - time_since_last)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        task["logs"].append(f"⏱️ [Instagram Delay] Giãn cách an toàn {wait_sec}s để Meta xử lý xong video kênh trước...")
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        for s in range(wait_sec, 0, -5):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                            if task_id in cancelled_tasks:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                                task["status"] = "CANCELLED"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                                return
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                            task["progress_detail"] = f"Instagram: Giãn cách {s}s"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                            _time.sleep(min(5, s))
+                    if task_id in redirect_adspower_tasks or task.get("redirect_to_adspower") or (isinstance(upload_modes, dict) and upload_modes.get("instagram") == "adspower"):
+                        should_redirect_ig_adspower = True
+                        break
+                    if instagram_upload_lock.acquire(timeout=0.5):
+                        acquired_ig_lock = True
+                        break
+
+                did_run_ig_api = False
+                if acquired_ig_lock:
+                  try:
+                    global last_instagram_finish_time
+                    if task_id in cancelled_tasks:
+                        task["status"] = "CANCELLED"
+                        task["progress_detail"] = "Đã hủy bởi người dùng"
+                        task["logs"].append("🛑 Tác vụ đã được người dùng nhấn HỦY ĐĂNG trong lúc chờ Instagram!")
+                        return
+                    if task_id in redirect_adspower_tasks or task.get("redirect_to_adspower") or (isinstance(upload_modes, dict) and upload_modes.get("instagram") == "adspower"):
+                        should_redirect_ig_adspower = True
+                    else:
+                        now_ts = _time.time()
+                        time_since_last = now_ts - last_instagram_finish_time
+                        if last_instagram_finish_time > 0 and time_since_last < INSTAGRAM_DELAY_SECONDS:
+                            wait_sec = int(INSTAGRAM_DELAY_SECONDS - time_since_last)
+                            task["logs"].append(f"⏱️ [Instagram Delay] Giãn cách an toàn {wait_sec}s để Meta xử lý xong video kênh trước...")
+                            for s in range(wait_sec, 0, -1):
+                                if task_id in cancelled_tasks:
+                                    task["status"] = "CANCELLED"
+                                    return
+                                if task_id in redirect_adspower_tasks or task.get("redirect_to_adspower"):
+                                    should_redirect_ig_adspower = True
+                                    break
+                                task["progress_detail"] = f"Instagram: Giãn cách {s}s"
+                                _time.sleep(1)
+
+                    if not should_redirect_ig_adspower:
+                        did_run_ig_api = True
 
 
 
@@ -38944,85 +38724,11 @@ def _execute_upload_task(task_id, params):
 
 
                         res_ig = ig_uploader.upload_reel(
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                             video_path=video_path,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                             caption=ig_caption,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                            comment_text=comments_list_ig,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                            log_cb=task_log
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                            comment_text=None,
+                            log_cb=task_log,
+                            should_abort_cb=lambda: (task_id in cancelled_tasks or task_id in redirect_adspower_tasks or bool(task.get("redirect_to_adspower")))
                         )
 
 
@@ -39519,22 +39225,10 @@ def _execute_upload_task(task_id, params):
 
 
 
+                        elif isinstance(res_ig, dict) and res_ig.get("aborted_for_adspower"):
+                            should_redirect_ig_adspower = True
+                            did_run_ig_api = False
                         else:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                             err_msg = (res_ig.get("error") if isinstance(res_ig, dict) else None) or getattr(ig_uploader, "last_error", None) or "Lỗi không xác định từ Meta API"
 
 
@@ -39664,36 +39358,19 @@ def _execute_upload_task(task_id, params):
 
 
                     finally:
+                        if did_run_ig_api:
+                            last_instagram_finish_time = _time.time()
+                  finally:
+                    instagram_upload_lock.release()
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        last_instagram_finish_time = _time.time()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                if should_redirect_ig_adspower:
+                    target_now = str((task.get("params") or {}).get("adspower_target") or adspower_target or "mac").lower().strip()
+                    task["logs"].append(f"⚡ [Instagram ➔ AdsPower] Đã thoát hàng đợi API và chuyển thẳng sang AdsPower ({'Windows' if target_now == 'windows' else 'Mac'})!")
+                    task["progress_detail"] = "Instagram Reels (AdsPower)"
+                    _run_instagram_adspower_upload(
+                        task_id, task, brand_key, brand_name, b_data, video_path, title, caption,
+                        comments_list_ig, comments_list, target_now, results, successful_platforms, failed_platforms, task_log
+                    )
 
         completed_count += 1
 
@@ -39760,54 +39437,10 @@ def _execute_upload_task(task_id, params):
 
 
     task["current_platform"] = None
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     task["results"] = results
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     task["failed_platforms"] = failed_platforms
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     task["successful_platforms"] = successful_platforms
+    active_task_threads.discard(task_id)
 
 
 
@@ -40473,37 +40106,9 @@ def run_manual_adspower_task(task_id, params):
 
 
     if not task:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         return
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    active_task_threads.add(task_id)
     task["params"] = params
 
 
@@ -40828,6 +40433,10 @@ def run_manual_adspower_task(task_id, params):
         b_info = brands.get(brand_key, {})
         profile_id = b_info.get("adspower_id")
         adspower_target = (params.get("adspower_target") or "mac").lower().strip()
+        ig_caption_man, ig_cmts_man = apply_ig_reels_link_mode(caption, (comments_map or {}).get("instagram") or [])
+        manual_comments_map = dict(comments_map or {})
+        if "instagram" in (platforms or []):
+            manual_comments_map["instagram"] = ig_cmts_man
         if adspower_target == "windows" and sys.platform != "win32":
             from remote_bridge import execute_adspower_platforms_on_windows
             win_res = execute_adspower_platforms_on_windows(
@@ -40839,9 +40448,9 @@ def run_manual_adspower_task(task_id, params):
                 adspower_id=profile_id or "",
                 mac_video_path=video_path,
                 title=title,
-                caption=caption,
+                caption=ig_caption_man if platforms == ["instagram"] else caption,
                 win_platforms=platforms,
-                comments_map=comments_map,
+                comments_map=manual_comments_map,
                 expected_usernames={
                     "instagram": b_info.get("instagram", {}).get("username"),
                     "threads": b_info.get("threads", {}).get("username"),
@@ -40850,7 +40459,8 @@ def run_manual_adspower_task(task_id, params):
                 privacy=privacy,
                 is_manual=True,
                 tiktok_as_draft=False,
-                schedule_time=None
+                schedule_time=None,
+                caption_map={"instagram": ig_caption_man} if "instagram" in (platforms or []) else {},
             )
             task["results"] = win_res.get("results") or {}
             task["successful_platforms"] = win_res.get("successful_platforms") or []
@@ -47203,6 +46813,86 @@ def all_tasks():
 
 
 
+@app.route("/api/redirect_task_to_adspower", methods=["POST"])
+def api_redirect_task_to_adspower():
+    """Chuyển hướng tức thì tác vụ đang chờ hàng đợi API sang đăng qua AdsPower."""
+    data = request.get_json(silent=True) or request.json or {}
+    tid = str(data.get("task_id") or "").strip()
+    target_host = str(data.get("adspower_target") or "").lower().strip()
+
+    targets = []
+    if tid and tid != "all":
+        t = tasks.get(tid)
+        if not t:
+            return jsonify({"success": False, "message": f"Không tìm thấy tác vụ #{tid}"}), 404
+        targets.append((tid, t))
+    else:
+        for k, t in list(tasks.items()):
+            if t.get("status") in ("RUNNING", "QUEUED"):
+                targets.append((k, t))
+
+    if not targets:
+        return jsonify({"success": False, "message": "Không có tác vụ đang chạy nào để chuyển!"}), 400
+
+    redirected_ids = []
+    respawned_ids = []
+    for k, t in targets:
+        redirect_adspower_tasks.add(k)
+        t["redirect_to_adspower"] = True
+        p = t.get("params")
+        if isinstance(p, dict):
+            if target_host in ("mac", "windows"):
+                p["adspower_target"] = target_host
+            um = p.get("upload_modes")
+            if isinstance(um, dict):
+                um["instagram"] = "adspower"
+                um["threads"] = "adspower"
+            else:
+                p["upload_modes"] = {"instagram": "adspower", "threads": "adspower"}
+            p["threads_upload_mode"] = "adspower"
+        host_label = "Windows" if (target_host or (p or {}).get("adspower_target")) == "windows" else "Mac"
+        t.setdefault("logs", []).append(
+            f"⚡ [Chuyển hướng tức thì] Người dùng bấm 'Đăng qua AdsPower' — rời hàng đợi API để đăng ngay qua AdsPower ({host_label})!"
+        )
+        if k not in active_task_threads:
+            base_params = dict(p) if isinstance(p, dict) else {}
+            all_p = list(base_params.get("platforms") or t.get("platforms") or [])
+            if not all_p:
+                all_p = list(t.get("failed_platforms") or ["instagram"])
+            succ = set(t.get("successful_platforms") or [])
+            remaining = [pl for pl in all_p if pl not in succ] or ["instagram"]
+            base_params["platforms"] = remaining
+            um = dict(base_params.get("upload_modes") or {})
+            for pl in remaining:
+                um[pl] = "adspower"
+            base_params["upload_modes"] = um
+            base_params["threads_upload_mode"] = "adspower"
+            if target_host in ("mac", "windows"):
+                base_params["adspower_target"] = target_host
+            if base_params.get("brand_id") or base_params.get("video_path"):
+                t["status"] = "QUEUED"
+                t["params"] = base_params
+                t.setdefault("logs", []).append(
+                    "🔄 Tiến trình cũ đã ngắt — tự động khởi chạy lại ngay bằng AdsPower!"
+                )
+                active_task_threads.add(k)
+                threading.Thread(
+                    target=run_upload_task,
+                    args=(k, base_params),
+                    daemon=True,
+                ).start()
+                respawned_ids.append(k)
+            else:
+                t["status"] = "FAILED"
+                t["failed_platforms"] = remaining
+                t.setdefault("logs", []).append(
+                    "⚠️ Tiến trình cũ đã ngắt và thiếu tham số khởi chạy — chuyển sang Lỗi để bạn bấm 'Đăng lại lỗi'."
+                )
+        redirected_ids.append(k)
+
+    return jsonify({"success": True, "redirected": redirected_ids, "respawned": respawned_ids, "count": len(redirected_ids)})
+
+
 @app.route("/api/cancel_task/<task_id>", methods=["POST"])
 
 
@@ -47332,38 +47022,12 @@ def cancel_task(task_id):
 
 
     task["status"] = "CANCELLED"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     task["progress_detail"] = "Đã hủy bởi người dùng"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
     task["logs"].append("🛑 Người dùng đã nhấn HỦY ĐĂNG tác vụ này!")
+    _all_p_cancel = task.get("platforms") or (task.get("params") or {}).get("platforms") or []
+    _succ_cancel = _infer_successful_platforms_from_task(task)
+    if _succ_cancel:
+        task["successful_platforms"] = [p for p in _all_p_cancel if p in _succ_cancel] or sorted(_succ_cancel)
 
 
 
@@ -48082,22 +47746,13 @@ def retry_failed_tasks():
 
 
         data = request.json or {}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         target_task_id = data.get("task_id")
+        requested_platforms = data.get("platforms")
+        req_plat_set = (
+            [str(p).strip().lower() for p in requested_platforms if p]
+            if isinstance(requested_platforms, list) and target_task_id
+            else []
+        )
 
 
 
@@ -48449,119 +48104,25 @@ def retry_failed_tasks():
 
 
 
-            failed_platforms = list(t.get("failed_platforms") or [])
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            if not failed_platforms:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                succ = set(t.get("successful_platforms") or [])
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            succ = _infer_successful_platforms_from_task(t)
+            if succ:
+                t["successful_platforms"] = [p for p in (t.get("platforms") or []) if p in succ] or sorted(succ)
+            all_failed = [p for p in (t.get("failed_platforms") or []) if p not in succ]
+            if not all_failed:
                 all_p = t.get("platforms") or (t.get("params") or {}).get("platforms") or ["facebook", "youtube", "instagram", "threads"]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                failed_platforms = [p for p in all_p if p not in succ]
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            if not failed_platforms:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+                all_failed = [p for p in all_p if p not in succ]
+            if not all_failed:
+                if target_task_id:
+                    return jsonify({"success": False, "message": "Tất cả nền tảng của tác vụ này đã đăng thành công trước khi hủy/kết thúc!"}), 400
                 continue
+            if req_plat_set:
+                failed_platforms = [p for p in all_failed if str(p).lower() in req_plat_set]
+                if not failed_platforms:
+                    return jsonify({"success": False, "message": f"Nền tảng được chọn không nằm trong danh sách lỗi/chưa xong ({', '.join(all_failed)})!"}), 400
+                remaining_failed = [p for p in all_failed if p not in failed_platforms]
+            else:
+                failed_platforms = all_failed
+                remaining_failed = []
 
 
 
@@ -48858,11 +48419,18 @@ def retry_failed_tasks():
                 retry_params["adspower_target"] = "mac"
             if isinstance(data.get("upload_modes"), dict) and data.get("upload_modes"):
                 retry_params["upload_modes"] = data.get("upload_modes")
-            if data.get("threads_upload_mode"):
-                retry_params["threads_upload_mode"] = data.get("threads_upload_mode")
-            _retry_modes = get_effective_upload_modes_for_brand(old_task.get("brand_key") if isinstance(locals().get("old_task"), dict) else None, retry_params.get("upload_modes"))
+            else:
+                retry_params.pop("upload_modes", None)
+            _retry_bk = retry_params.get("brand_key") or t.get("brand_key")
+            _retry_modes = get_effective_upload_modes_for_brand(_retry_bk, retry_params.get("upload_modes"))
+            retry_params["upload_modes"] = _retry_modes
+            retry_params["threads_upload_mode"] = _retry_modes.get("threads") or data.get("threads_upload_mode") or "adspower"
             _mode_tags = [f"{_p.upper()} ➔ {(_retry_modes.get(_p) or ('adspower' if _p in ('threads', 'tiktok') else 'api')).upper()}" for _p in failed_platforms]
-            _target_label = "Windows (192.168.1.3)" if retry_params.get("adspower_target") == "windows" else "Mac (Cục bộ)"
+            try:
+                from remote_bridge import WINDOWS_IP as _WIN_IP_CUR
+            except Exception:
+                _WIN_IP_CUR = "192.168.1.3"
+            _target_label = f"Windows ({_WIN_IP_CUR})" if retry_params.get("adspower_target") == "windows" else "Mac (Cục bộ)"
 
 
 
@@ -48894,39 +48462,14 @@ def retry_failed_tasks():
 
 
 
-            # Đánh dấu task cũ thành RETRIED
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            t["status"] = "RETRIED"
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            t["logs"].append(f"🔁 Đã kích hoạt đăng lại cho các nền tảng lỗi: {', '.join(failed_platforms)}")
+            if remaining_failed:
+                t["status"] = "FAILED"
+                t["failed_platforms"] = remaining_failed
+                t["progress_detail"] = f"Lỗi {len(remaining_failed)} nền tảng ({', '.join(remaining_failed)})"
+                t["logs"].append(f"🔁 Đã tách đăng lại riêng: {', '.join(failed_platforms)} (Còn lại lỗi: {', '.join(remaining_failed)})")
+            else:
+                t["status"] = "RETRIED"
+                t["logs"].append(f"🔁 Đã kích hoạt đăng lại cho các nền tảng lỗi: {', '.join(failed_platforms)}")
 
 
 
@@ -70164,17 +69707,68 @@ def save_channel_platform_modes(ch_modes_update: dict):
     except Exception as e:
         print(f"⚠️ Lỗi lưu channel_platform_modes: {e}")
 
+IG_REELS_LINK_MODE_FILE = os.path.join(BASE_DIR, "ig_reels_link_mode.json")
+IG_REELS_LINK_MODES = ("no_comment", "link_in_caption", "comment_link")
+
+def get_ig_reels_link_mode() -> str:
+    try:
+        if os.path.exists(IG_REELS_LINK_MODE_FILE):
+            with open(IG_REELS_LINK_MODE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            m = str((data or {}).get("mode") or "").strip()
+            if m in IG_REELS_LINK_MODES:
+                return m
+    except Exception:
+        pass
+    return "no_comment"
+
+def set_ig_reels_link_mode(mode: str) -> str:
+    m = str(mode or "").strip()
+    if m not in IG_REELS_LINK_MODES:
+        m = "no_comment"
+    try:
+        with open(IG_REELS_LINK_MODE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"mode": m}, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"⚠️ Lỗi lưu ig_reels_link_mode: {e}")
+    return m
+
+def apply_ig_reels_link_mode(caption_text, comments_ig, comments_fallback=None):
+    """Áp dụng tùy chọn Instagram Reels (no_comment / link_in_caption / comment_link) và luôn giữ caption."""
+    mode = get_ig_reels_link_mode()
+    raw_cmts = comments_ig or comments_fallback or []
+    ig_caption = caption_text or ""
+    ig_cmts_out = []
+    if mode == "link_in_caption" and raw_cmts:
+        links_txt = "\n".join(str(c).strip() for c in raw_cmts if str(c).strip())
+        if links_txt:
+            ig_caption = f"{ig_caption}\n\n{links_txt}" if ig_caption.strip() else links_txt
+    elif mode == "comment_link":
+        ig_cmts_out = list(raw_cmts)
+    return ig_caption, ig_cmts_out
+
+@app.route("/api/ig_reels_link_mode", methods=["GET", "POST"])
+def api_ig_reels_link_mode():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        m = set_ig_reels_link_mode(data.get("mode"))
+        return jsonify({"success": True, "mode": m})
+    return jsonify({"success": True, "mode": get_ig_reels_link_mode()})
+
 def get_effective_upload_modes_for_brand(brand_key=None, explicit_modes=None):
     global_modes = load_platform_upload_modes()
     ch_modes = load_channel_platform_modes() if brand_key else {}
     bk = str(brand_key).strip() if brand_key else ""
+    exp_ch_modes = explicit_modes.get("channel_modes") if isinstance(explicit_modes, dict) and isinstance(explicit_modes.get("channel_modes"), dict) else {}
     result = {}
     for p in ALL_MODE_PLATFORMS:
         m = None
-        if isinstance(explicit_modes, dict) and explicit_modes.get(p):
-            m = explicit_modes.get(p)
+        if bk and isinstance(exp_ch_modes.get(p), dict) and exp_ch_modes[p].get(bk):
+            m = exp_ch_modes[p][bk]
         elif bk and isinstance(ch_modes.get(p), dict) and ch_modes[p].get(bk):
             m = ch_modes[p][bk]
+        elif isinstance(explicit_modes, dict) and explicit_modes.get(p):
+            m = explicit_modes.get(p)
         else:
             if p == "tiktok":
                 m = "adspower"
