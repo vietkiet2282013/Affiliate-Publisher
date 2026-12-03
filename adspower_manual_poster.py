@@ -619,16 +619,21 @@ class AdsPowerManualPoster:
         # Chờ nút Tiếp bật và chuyển qua các bước (Cắt video -> Chia sẻ)
         if progress_cb: progress_cb(48, "🟢 [Facebook] Đang xử lý các bước định dạng video...")
         publish_btn = None
-        for step in range(6):
+        for step in range(8):
             time.sleep(2)
-            # Kiểm tra xem đã thấy nút Đăng chính xác chưa
-            for b in page.locator('[role="button"]').all():
-                if b.is_visible():
-                    txt = b.inner_text().strip()
-                    aria = b.get_attribute("aria-label") or ""
-                    if any(w in txt or w in aria for w in ["Đăng", "Chia sẻ", "Publish", "Post"]) and "Quảng bá" not in txt and "Boost" not in txt:
+            # Chỉ khớp chính xác tên nút Đăng / Publish / Post / Chia sẻ (tránh khớp nhầm chữ 'đăng' trong 'an toàn để đăng')
+            exact_pub_texts = {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"}
+            for b in page.locator('div[role="dialog"] [role="button"], div[role="dialog"] button, [role="button"], button').all():
+                try:
+                    if not b.is_visible() or b.get_attribute("aria-disabled") == "true":
+                        continue
+                    txt_l = (b.inner_text() or "").strip().lower()
+                    aria_l = (b.get_attribute("aria-label") or "").strip().lower()
+                    if txt_l in exact_pub_texts or aria_l in exact_pub_texts:
                         publish_btn = b
                         break
+                except Exception:
+                    pass
             if publish_btn:
                 # Đảm bảo caption được điền đầy đủ trước khi đăng
                 try_fill_caption(full_fb_caption)
@@ -636,10 +641,13 @@ class AdsPowerManualPoster:
                 break
 
             # Bấm Tiếp / Next
-            next_btn = page.locator('[role="button"]:has-text("Tiếp"), [role="button"]:has-text("Next"), div[aria-label="Tiếp"], div[aria-label="Next"]').last
-            if next_btn.is_visible() and next_btn.get_attribute("aria-disabled") != "true":
-                next_btn.click(force=True)
-                time.sleep(2)
+            next_btn = page.locator('div[role="dialog"] [role="button"]:text-is("Tiếp"), div[role="dialog"] button:text-is("Tiếp"), [role="button"]:text-is("Tiếp"), [role="button"]:text-is("Next"), div[aria-label="Tiếp"], div[aria-label="Next"]').last
+            try:
+                if next_btn.is_visible() and next_btn.get_attribute("aria-disabled") != "true":
+                    next_btn.click(force=True)
+                    time.sleep(2)
+            except Exception:
+                pass
 
         # Bấm nút Đăng
         if publish_btn and publish_btn.get_attribute("aria-disabled") != "true":
