@@ -2,6 +2,7 @@ import os
 import sys
 import subprocess
 import json
+import random
 from typing import Optional, Dict, Any
 
 def record_zalo_post_history(brand_key: str, video_path: str, title: str, products: list, result_msg: str, schedule_time: Optional[str] = None):
@@ -136,7 +137,9 @@ CHANNEL_SLUG_MAP = {
     "cam_nang_me_bim": "#camnangmebim",
     "tiem_an_vat_la": "#tiemanvatla",
     "me_do_an_vat": "#medoanvat",
-    "nghien_sap_xep": "#nghiensapxep"
+    "nghien_sap_xep": "#nghiensapxep",
+    "tram_sac_tam_hon": "#tramsactamhon",
+    "trạm sạc tâm hồn": "#tramsactamhon"
 }
 
 def to_clean_zalo_hashtag(text: str) -> str:
@@ -223,6 +226,21 @@ class CDPClient:
         await self.ws.recv()
         await self.ws.send(json.dumps({"id": req_id + 2, "method": "Input.dispatchMouseEvent", "params": {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1}}))
         await self.ws.recv()
+
+    async def human_type(self, text: str):
+        """Gõ nội dung theo từng từ/cụm tự nhiên qua CDP Input.insertText để tránh bị Zalo đánh dấu bot."""
+        if not text:
+            return
+        tokens = re.findall(r'\S+\s*|\n', text)
+        if not tokens:
+            tokens = [text]
+        for tok in tokens:
+            if tok == '\n':
+                await self.call("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
+                await self.call("Input.dispatchKeyEvent", {"type": "keyUp", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13})
+            else:
+                await self.call("Input.insertText", {"text": tok})
+            await asyncio.sleep(random.uniform(0.035, 0.085))
 
     async def set_file(self, selector: str, file_paths: list, timeout: float = 12.0) -> bool:
         await self.call("DOM.enable")
@@ -526,11 +544,13 @@ async def _async_upload_zalo_flow(
             if not isinstance(st, dict):
                 st = {}
 
-            is_still_uploading = bool(st.get("uploadTxt") or st.get("prog") or (st.get("modalDisp") not in (None, "none")))
+            prog_str = str(st.get("prog") or "").strip()
+            upload_in_prog = bool(st.get("uploadTxt") or (prog_str and "100%" not in prog_str))
+            is_still_uploading = bool(upload_in_prog or (st.get("modalDisp") not in (None, "none")))
             if st.get("uploadTxt") and sec % 8 == 0:
                 log(f"    {st.get('uploadTxt')} (đã chờ {sec}s)...")
 
-            if st.get("hasEditor") and st.get("duration", 0) > 0 and sec >= 1:
+            if st.get("hasEditor") and st.get("duration", 0) > 0 and sec >= 3 and not upload_in_prog and (st.get("modalDisp") in (None, "none") or sec >= 15):
                 upload_success = True
                 dur = st.get("duration")
                 mins = int(dur // 60)
@@ -655,20 +675,49 @@ async def _async_upload_zalo_flow(
         tag_part = ' '.join(final_tags)
         full_content = f"{clean_title} {tag_part}".strip() if tag_part else clean_title
 
-        log(f"✍️ Đang điền nội dung mô tả video ({len(full_content)} ký tự)...")
-        fill_res = await c_vid.eval(f"""
-        (() => {{
+        log(f"✍️ Đang điền nội dung mô tả video ({len(full_content)} ký tự, chế độ gõ tự nhiên)...")
+        ed_pos = await c_vid.eval("""
+        (() => {
             const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
-            if (!el) return 'Editor not found';
+            if (!el) return null;
+            el.scrollIntoView({ behavior: 'instant', block: 'center' });
             el.focus();
             document.execCommand('selectAll', false, null);
             document.execCommand('delete', false, null);
-            document.execCommand('insertText', false, {json.dumps(full_content)});
-            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-            return {{ success: true, textLen: el.innerText.length }};
-        }})()
+            const r = el.getBoundingClientRect();
+            return { x: r.x + Math.min(80, r.width / 2), y: r.y + Math.min(30, r.height / 2) };
+        })()
         """)
+        if ed_pos:
+            await c_vid.click_xy(ed_pos["x"], ed_pos["y"])
+            await asyncio.sleep(random.uniform(0.2, 0.4))
+            await c_vid.human_type(full_content)
+            await asyncio.sleep(0.4)
+            fill_res = await c_vid.eval("""
+            (() => {
+                const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
+                if (!el) return { success: false, textLen: 0 };
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                return { success: (el.innerText || '').trim().length > 0, textLen: (el.innerText || '').trim().length };
+            })()
+            """)
+        else:
+            fill_res = "Editor not found"
+        if not isinstance(fill_res, dict) or not fill_res.get("success"):
+            fill_res = await c_vid.eval(f"""
+            (() => {{
+                const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
+                if (!el) return 'Editor not found';
+                el.focus();
+                document.execCommand('selectAll', false, null);
+                document.execCommand('delete', false, null);
+                document.execCommand('insertText', false, {json.dumps(full_content)});
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                return {{ success: (el.innerText || '').trim().length > 0, textLen: (el.innerText || '').trim().length }};
+            }})()
+            """)
         log(f"  ✅ Đã điền xong mô tả: {fill_res}")
         await asyncio.sleep(1.0)
 
@@ -1036,6 +1085,18 @@ async def _async_upload_zalo_flow(
                 log(f"  ❌ Zalo báo lỗi: {res_st.get('toast')}")
                 break
             if not res_st.get("hasEditor") and res_st.get("hasTable"):
+                await asyncio.sleep(3.5)
+                row_st = await c_vid.eval("""
+                (() => {
+                    const rowTxt = (document.querySelector('table tbody tr:first-child')?.innerText || '').toLowerCase();
+                    const toast = (document.querySelector('.ant-message, .ant-notification')?.innerText || '').toLowerCase();
+                    return { rowTxt, toast };
+                })()
+                """) or {}
+                if "thất bại" in str(row_st.get("toast") or "") or "đăng thất bại" in str(row_st.get("rowTxt") or ""):
+                    err_z = row_st.get("toast") or row_st.get("rowTxt") or "Zalo báo đăng thất bại"
+                    log(f"  ❌ Zalo báo đăng thất bại sau khi chuyển bảng: {err_z}")
+                    return {"success": False, "error": f"Zalo Creator báo đăng thất bại: {err_z[:180]}"}
                 published = True
                 result_text = f"Đã hẹn giờ đăng video lúc {schedule_time} thành công!" if schedule_time else "Đã đăng video thành công!"
                 record_zalo_post_history(brand_key, video_path, title, products, result_text, schedule_time=schedule_time)
@@ -1695,7 +1756,8 @@ def upload_zalo_native_browser(
         if st.get("uploadTxt") and sec % 5 == 0:
             log(f"   {st.get('uploadTxt')} (đã chờ {sec}s)...")
 
-        if st.get("hasEditor") and st.get("duration", 0) > 0 and sec >= 2:
+        upload_in_prog = bool(st.get("uploadTxt"))
+        if st.get("hasEditor") and st.get("duration", 0) > 0 and sec >= 3 and not upload_in_prog and (st.get("modalDisp") in (None, "none") or sec >= 15):
             upload_done = True
             dur = st.get("duration")
             mins = int(dur // 60)
@@ -1777,21 +1839,35 @@ def upload_zalo_native_browser(
     tag_part = ' '.join(final_tags)
     full_content = f"{clean_title} {tag_part}".strip() if tag_part else clean_title
 
-    log(f"✍️ Đang điền nội dung mô tả video ({len(full_content)} ký tự)...")
-    fill_js = f"""
-    (() => {{
+    log(f"✍️ Đang điền nội dung mô tả video ({len(full_content)} ký tự, chế độ gõ tự nhiên)...")
+    client.eval("""
+    (() => {
         const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
         if (!el) return 'Editor not found';
         el.focus();
         document.execCommand('selectAll', false, null);
         document.execCommand('delete', false, null);
-        document.execCommand('insertText', false, {json.dumps(full_content)});
-        el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-        el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-        return JSON.stringify({{ success: true, textLen: el.innerText.length }});
-    }})()
-    """
-    client.eval(fill_js)
+    })()
+    """)
+    tokens_nat = re.findall(r'\S+\s*|\n', full_content) or [full_content]
+    for tok_n in tokens_nat:
+        client.eval(f"""
+        (() => {{
+            const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
+            if (el) {{
+                el.focus();
+                document.execCommand('insertText', false, {json.dumps(tok_n)});
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            }}
+        }})()
+        """)
+        time.sleep(random.uniform(0.04, 0.095))
+    client.eval("""
+    (() => {
+        const el = document.querySelector('.input-conteneditable, [contenteditable="true"]');
+        if (el) el.dispatchEvent(new Event('change', { bubbles: true }));
+    })()
+    """)
     log("  ✅ Đã điền xong mô tả & hashtag Zalo!")
     time.sleep(1.0)
 
@@ -2118,6 +2194,11 @@ def upload_zalo_native_browser(
             break
 
         if not res_st.get("hasEditor") and res_st.get("hasTable"):
+            time.sleep(3.5)
+            row_chk = client.eval("((document.querySelector('table tbody tr:first-child')?.innerText || '') + ' ' + (document.querySelector('.ant-message, .ant-notification')?.innerText || '')).toLowerCase()") or ""
+            if "đăng thất bại" in row_chk or "thất bại" in row_chk:
+                log(f"  ❌ Zalo báo đăng thất bại: {row_chk[:160]}")
+                break
             published = True
             log("  🎉 Trình soạn thảo đã đóng, video đã xuất hiện trong danh sách video Zalo!")
             break

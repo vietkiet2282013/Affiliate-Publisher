@@ -106820,6 +106820,8 @@
 
 
               <span class="task-count-badge" id="historyCountBadge">0 lượt đăng</span>
+              <button type="button" onclick="toggleAllHistoryTasks(true)" style="margin-left:8px;font-size:11px;padding:3px 9px;border-radius:6px;background:rgba(56,189,248,0.14);color:#7dd3fc;border:1px solid rgba(56,189,248,0.35);cursor:pointer;" title="Mở rộng toàn bộ thẻ lịch sử">📂 Mở rộng tất cả</button>
+              <button type="button" onclick="toggleAllHistoryTasks(false)" style="font-size:11px;padding:3px 9px;border-radius:6px;background:rgba(148,163,184,0.14);color:#cbd5e1;border:1px solid rgba(148,163,184,0.35);cursor:pointer;" title="Thu gọn toàn bộ thẻ lịch sử">📁 Thu gọn tất cả</button>
 
 
 
@@ -106851,6 +106853,10 @@
 
 
 
+          </div>
+          <div id="historyPaginationBarTop" style="display:none;margin:10px 0 12px 0;padding:10px 16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+            <span id="historyPaginationInfoTop" style="font-weight:500;">Đang tải...</span>
+            <div id="historyPaginationNavTop" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;"></div>
           </div>
 
 
@@ -130782,7 +130788,15 @@
 
       const unpostedList = validVideos.filter(v => !isVideoUploaded(v.full_path));
 
+      const isLongItem = (v) => {
+        const p = String((v && (v.rel_path || v.full_path || v.name)) || '').toLowerCase();
+        return p.includes('video dài') || p.includes('video dai') || p.includes('video_dai');
+      };
+
       unpostedList.sort((a, b) => {
+        const longA = isLongItem(a) ? 1 : 0;
+        const longB = isLongItem(b) ? 1 : 0;
+        if (longA !== longB) return longA - longB;
 
         const bA = (a.batch_num && a.batch_num > 0) ? a.batch_num : 999999;
 
@@ -131550,7 +131564,15 @@
 
 
 
-          const unpostedVids = d.videos.filter(v => !(info ? info.isVideoUploaded(v.full_path) : v.is_uploaded));
+          let unpostedVids = d.videos.filter(v => !(info ? info.isVideoUploaded(v.full_path) : v.is_uploaded));
+
+          // Phân tách video ngắn và video dài
+          const isLongVid = (v) => {
+            const p = String((v && (v.rel_path || v.full_path || v.name)) || '').toLowerCase();
+            return p.includes('video dài') || p.includes('video dai') || p.includes('video_dai');
+          };
+          const unpostedLongVids = unpostedVids.filter(isLongVid);
+          unpostedVids = unpostedVids.filter(v => !isLongVid(v));
 
           // Sắp xếp video chưa đăng: Ưu tiên video chưa đăng bình thường lên trước, rồi mới đến 'video đăng sau'
           const isPostLaterVid = (v) => Boolean(
@@ -131582,7 +131604,9 @@
 
 
 
-          const postedVids = d.videos.filter(v => (info ? info.isVideoUploaded(v.full_path) : v.is_uploaded));
+          const allPostedVids = d.videos.filter(v => (info ? info.isVideoUploaded(v.full_path) : v.is_uploaded));
+          const postedLongVids = allPostedVids.filter(isLongVid);
+          const postedVids = allPostedVids.filter(v => !isLongVid(v));
 
           // Sắp xếp video đã đăng: ĐĂNG GẦN NHẤT LÊN ĐẦU (posted_timestamp / mtime giảm dần, rồi đợt mới nhất, tập mới nhất)
 
@@ -131873,6 +131897,37 @@
 
 
 
+          }
+          if (unpostedLongVids.length > 0) {
+            const grpLongUnposted = document.createElement("optgroup");
+            grpLongUnposted.label = `🎬 VIDEO DÀI CHƯA ĐĂNG (${unpostedLongVids.length} file)`;
+            unpostedLongVids.forEach(v => {
+              const opt = document.createElement("option");
+              opt.value = v.full_path;
+              const pairSign = v.has_matched_excel ? "⚡ [Khớp Link] " : "";
+              const douyinTitle = v.douyin_display_name || v.douyin_name || v.display_name || v.rel_path || v.name;
+              const douyinSize = v.douyin_size_mb || v.size_mb;
+              opt.dataset.postedPlatforms = JSON.stringify(Array.isArray(v.posted_platforms) ? v.posted_platforms : []);
+              opt.textContent = `${pairSign}${douyinTitle} (${douyinSize}MB)`;
+              grpLongUnposted.appendChild(opt);
+            });
+            vSelect.appendChild(grpLongUnposted);
+          }
+          if (postedLongVids.length > 0) {
+            const grpLongPosted = document.createElement("optgroup");
+            grpLongPosted.label = `✅ VIDEO DÀI ĐÃ ĐĂNG (${postedLongVids.length} file)`;
+            postedLongVids.forEach(v => {
+              const opt = document.createElement("option");
+              opt.value = v.full_path;
+              const douyinTitle = v.douyin_display_name || v.douyin_name || v.display_name || v.rel_path || v.name;
+              const douyinSize = v.douyin_size_mb || v.size_mb;
+              opt.dataset.postedPlatforms = JSON.stringify(Array.isArray(v.posted_platforms) ? v.posted_platforms : []);
+              opt.textContent = `✅ [Đã đăng] ${douyinTitle} (${douyinSize}MB)`;
+              opt.className = "option-uploaded";
+              opt.style.color = "#94a3b8";
+              grpLongPosted.appendChild(opt);
+            });
+            vSelect.appendChild(grpLongPosted);
           }
           if (typeof syncVideoPickerTrigger === "function") syncVideoPickerTrigger(brandKey);
 
@@ -209367,7 +209422,7 @@ ${origRowHtml}
 
 
 
-                <span style="font-size:11px;color:var(--text-3);">| <b>File:</b> ${t.video_name || ''} | <b>Lúc:</b> ${t.created_at || ''}</span>
+                <span style="font-size:11px;color:var(--text-3);">| <b>File:</b> ${t.video_name || ''} | <b style="color:#38bdf8;">Lúc:</b> <span style="color:#fde047;font-weight:700;">${t.created_at || ''}</span></span>
 
 
 
@@ -292898,6 +292953,52 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
   })();
 </script>
 
+<!-- Nút Scroll lên đầu trang -->
+<button id="btnScrollToTop" type="button" onclick="window.scrollTo({top:0,behavior:'smooth'})" title="Cuộn lên đầu trang"
+  style="display:none;position:fixed;bottom:24px;right:24px;z-index:9999;width:44px;height:44px;border-radius:50%;border:1px solid rgba(56,189,248,0.45);background:rgba(15,23,42,0.92);color:#38bdf8;font-size:20px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,0.45);align-items:center;justify-content:center;transition:opacity 0.2s,transform 0.2s;">
+  ↑
+</button>
+<script>
+  (function () {
+    const btnTop = document.getElementById('btnScrollToTop');
+    if (btnTop) {
+      window.addEventListener('scroll', () => {
+        btnTop.style.display = window.scrollY > 350 ? 'flex' : 'none';
+      }, { passive: true });
+    }
+    window.toggleAllHistoryTasks = function (expand) {
+      const container = document.getElementById('historyTasksList') || document;
+      container.querySelectorAll('.task-card').forEach(card => {
+        const body = card.querySelector('.task-body, .task-logs, [id^="hist-body-"]');
+        if (body) {
+          body.style.display = expand ? 'block' : 'none';
+        }
+        card.classList.toggle('collapsed', !expand);
+      });
+    };
+    const syncTopPagination = () => {
+      const bar = document.getElementById('historyPaginationBar');
+      const info = document.getElementById('historyPaginationInfo');
+      const nav = document.getElementById('historyPaginationNav');
+      const barTop = document.getElementById('historyPaginationBarTop');
+      const infoTop = document.getElementById('historyPaginationInfoTop');
+      const navTop = document.getElementById('historyPaginationNavTop');
+      if (!bar || !barTop || !info || !infoTop || !nav || !navTop) return;
+      barTop.style.display = bar.style.display;
+      infoTop.innerHTML = info.innerHTML;
+      navTop.innerHTML = nav.innerHTML;
+    };
+    document.addEventListener('DOMContentLoaded', () => {
+      const bar = document.getElementById('historyPaginationBar');
+      if (bar) {
+        syncTopPagination();
+        new MutationObserver(syncTopPagination).observe(bar, {
+          attributes: true, childList: true, subtree: true, characterData: true
+        });
+      }
+    });
+  })();
+</script>
 </body>
 
 
