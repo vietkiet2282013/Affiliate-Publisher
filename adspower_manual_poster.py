@@ -619,35 +619,48 @@ class AdsPowerManualPoster:
         # Chờ nút Tiếp bật và chuyển qua các bước (Cắt video -> Chia sẻ)
         if progress_cb: progress_cb(48, "🟢 [Facebook] Đang xử lý các bước định dạng video...")
         publish_btn = None
-        for step in range(8):
+        for step in range(10):
             time.sleep(2)
-            # Chỉ khớp chính xác tên nút Đăng / Publish / Post / Chia sẻ (tránh khớp nhầm chữ 'đăng' trong 'an toàn để đăng')
-            exact_pub_texts = {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"}
-            for b in page.locator('div[role="dialog"] [role="button"], div[role="dialog"] button, [role="button"], button').all():
-                try:
-                    if not b.is_visible() or b.get_attribute("aria-disabled") == "true":
-                        continue
-                    txt_l = (b.inner_text() or "").strip().lower()
-                    aria_l = (b.get_attribute("aria-label") or "").strip().lower()
-                    if txt_l in exact_pub_texts or aria_l in exact_pub_texts:
-                        publish_btn = b
-                        break
-                except Exception:
-                    pass
-            if publish_btn:
-                # Đảm bảo caption được điền đầy đủ trước khi đăng
+            step_res = page.evaluate("""() => {
+                const pubSet = new Set(['đăng', 'chia sẻ', 'publish', 'post', 'đăng thước phim', 'share']);
+                const nextSet = new Set(['tiếp', 'next']);
+                const btns = Array.from(document.querySelectorAll('[role="button"], button')).filter(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0 && el.getAttribute('aria-disabled') !== 'true';
+                });
+                for (const b of btns) {
+                    const t = (b.innerText || '').trim().toLowerCase();
+                    const a = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+                    if ((pubSet.has(t) || pubSet.has(a)) && !t.includes('quảng bá') && !t.includes('boost')) {
+                        return { foundPublish: true, text: t || a };
+                    }
+                }
+                for (const b of btns) {
+                    const t = (b.innerText || '').trim().toLowerCase();
+                    const a = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+                    if (nextSet.has(t) || nextSet.has(a)) {
+                        b.click();
+                        return { clickedNext: true, text: t || a };
+                    }
+                }
+                return { waiting: true };
+            }""")
+            if step_res and step_res.get("foundPublish"):
                 try_fill_caption(full_fb_caption)
                 time.sleep(1)
+                # Tìm lại nút Đăng bằng Playwright locator để click
+                for b in page.locator('[role="button"], button').all():
+                    try:
+                        if not b.is_visible() or b.get_attribute("aria-disabled") == "true":
+                            continue
+                        tl = (b.inner_text() or "").strip().lower()
+                        al = (b.get_attribute("aria-label") or "").strip().lower()
+                        if tl in {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"} or al in {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"}:
+                            publish_btn = b
+                            break
+                    except Exception:
+                        pass
                 break
-
-            # Bấm Tiếp / Next
-            next_btn = page.locator('div[role="dialog"] [role="button"]:text-is("Tiếp"), div[role="dialog"] button:text-is("Tiếp"), [role="button"]:text-is("Tiếp"), [role="button"]:text-is("Next"), div[aria-label="Tiếp"], div[aria-label="Next"]').last
-            try:
-                if next_btn.is_visible() and next_btn.get_attribute("aria-disabled") != "true":
-                    next_btn.click(force=True)
-                    time.sleep(2)
-            except Exception:
-                pass
 
         # Bấm nút Đăng
         if publish_btn and publish_btn.get_attribute("aria-disabled") != "true":
