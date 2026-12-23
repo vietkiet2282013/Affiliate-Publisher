@@ -227,11 +227,17 @@ def list_download_jobs(limit: int = 60) -> list:
 
 
 def is_video_already_downloaded(brand_key: str = "", aweme_id: str = "", vid: str = "") -> bool:
-    """Kiểm tra video đã tồn tại ở BẤT KỲ kênh nào trong DB (chống trùng chéo giữa các kênh)."""
+    """Kiểm tra video đã tồn tại ở BẤT KỲ kênh nào trong DB local HOẶC cache đồng bộ Google Drive (Mac + Windows)."""
     aweme_id = str(aweme_id or "").strip()
     vid = str(vid or "").strip()
     if not aweme_id and not vid:
         return False
+    _ensure_shared_dedup_loaded()
+    with _SHARED_DEDUP_LOCK:
+        if aweme_id and aweme_id in _SHARED_AWEME_IDS:
+            return True
+        if vid and vid in _SHARED_VIDS:
+            return True
     with _DB_LOCK:
         conn = get_conn()
         try:
@@ -268,10 +274,14 @@ def _normalize_dedup_title(title: str) -> str:
 
 
 def is_title_already_downloaded(title: str = "") -> bool:
-    """Kiểm tra tiêu đề video đã tồn tại ở BẤT KỲ kênh nào trong DB chưa (chống trùng chéo giữa các kênh)."""
+    """Kiểm tra tiêu đề video đã tồn tại ở BẤT KỲ kênh nào trong DB local HOẶC cache đồng bộ Google Drive (Mac + Windows)."""
     key = _normalize_dedup_title(title)
     if not key:
         return False
+    _ensure_shared_dedup_loaded()
+    with _SHARED_DEDUP_LOCK:
+        if key in _SHARED_TITLE_KEYS:
+            return True
     with _DB_LOCK:
         conn = get_conn()
         try:
@@ -637,6 +647,133 @@ def query_published_stories(brand_key: str = "", platform: str = "", page: int =
             }
         finally:
             conn.close()
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# CHỐNG TRÙNG CHÉO MAC <-> WINDOWS QUA FILE NHẸ data/douyin_dedup_shared.json
+# ═══════════════════════════════════════════════════════════════════════════
+SHARED_DEDUP_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "douyin_dedup_shared.json")
+_SHARED_DEDUP_LOCK = threading.Lock()
+_SHARED_DEDUP_LOADED = False
+_SHARED_AWEME_IDS = set()
+_SHARED_VIDS = set()
+_SHARED_TITLE_KEYS = set()
+
+
+def _ensure_shared_dedup_loaded():
+    global _SHARED_DEDUP_LOADED
+    with _SHARED_DEDUP_LOCK:
+        if _SHARED_DEDUP_LOADED:
+            return
+        _SHARED_DEDUP_LOADED = True
+        try:
+            if os.path.exists(SHARED_DEDUP_PATH):
+                with open(SHARED_DEDUP_PATH, "r", encoding="utf-8") as f:
+                    d = json.load(f) or {}
+                _SHARED_AWEME_IDS.update(str(x).strip() for x in (d.get("aweme_ids") or []) if str(x).strip())
+                _SHARED_VIDS.update(str(x).strip() for x in (d.get("vids") or []) if str(x).strip())
+                _SHARED_TITLE_KEYS.update(str(x).strip() for x in (d.get("title_keys") or []) if str(x).strip())
+        except Exception:
+            pass
+
+
+def export_local_dedup_snapshot() -> dict:
+    """Xuất toàn bộ aweme_id, vid, title_key đã có trong SQLite local."""
+    aweme_ids = set()
+    vids = set()
+    title_keys = set()
+    with _DB_LOCK:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT aweme_id, vid, title_cn, title_vi FROM douyin_downloaded_videos"
+            ).fetchall()
+            for r in rows:
+                a = str(r["aweme_id"] or "").strip()
+                v = str(r["vid"] or "").strip()
+                if a:
+                    aweme_ids.add(a)
+                if v:
+                    vids.add(v)
+                tc = _normalize_dedup_title(r["title_cn"])
+                tv = _normalize_dedup_title(r["title_vi"])
+                if tc:
+                    title_keys.add(tc)
+                if tv:
+                    title_keys.add(tv)
+        finally:
+            conn.close()
+    return {
+        "aweme_ids": sorted(aweme_ids),
+        "vids": sorted(vids),
+        "title_keys": sorted(title_keys),
+    }
+
+
+def merge_and_save_shared_dedup(remote_data: dict = None, machine_name: str = "") -> dict:
+    """Hợp nhất (set-union) snapshot local + cache cũ + remote Drive rồi lưu xuống data/douyin_dedup_shared.json."""
+    import sys as _sys
+    _ensure_shared_dedup_loaded()
+    local_snap = export_local_dedup_snapshot()
+    m_name = machine_name or ("windows" if _sys.platform == "win32" else "mac")
+    now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    remote_d = remote_data if isinstance(remote_data, dict) else {}
+    rem_aw = {str(x).strip() for x in (remote_d.get("aweme_ids") or []) if str(x).strip()}
+    rem_vi = {str(x).strip() for x in (remote_d.get("vids") or []) if str(x).strip()}
+    rem_tk = {str(x).strip() for x in (remote_d.get("title_keys") or []) if str(x).strip()}
+
+    with _SHARED_DEDUP_LOCK:
+        merged_aw = set(_SHARED_AWEME_IDS) | set(local_snap["aweme_ids"]) | rem_aw
+        merged_vi = set(_SHARED_VIDS) | set(local_snap["vids"]) | rem_vi
+        merged_tk = set(_SHARED_TITLE_KEYS) | set(local_snap["title_keys"]) | rem_tk
+
+        has_new_for_remote = (
+            not remote_data
+            or not merged_aw.issubset(rem_aw)
+            or not merged_vi.issubset(rem_vi)
+            or not merged_tk.issubset(rem_tk)
+        )
+
+        _SHARED_AWEME_IDS.clear()
+        _SHARED_AWEME_IDS.update(merged_aw)
+        _SHARED_VIDS.clear()
+        _SHARED_VIDS.update(merged_vi)
+        _SHARED_TITLE_KEYS.clear()
+        _SHARED_TITLE_KEYS.update(merged_tk)
+
+        machines = dict(remote_d.get("machines") or {})
+        machines[m_name] = {
+            "updated_at": now_iso,
+            "aweme_count": len(local_snap["aweme_ids"]),
+            "vid_count": len(local_snap["vids"]),
+            "title_count": len(local_snap["title_keys"]),
+        }
+
+        merged_payload = {
+            "version": 1,
+            "updated_at": now_iso,
+            "aweme_ids": sorted(merged_aw),
+            "vids": sorted(merged_vi),
+            "title_keys": sorted(merged_tk),
+            "machines": machines,
+        }
+
+        try:
+            os.makedirs(os.path.dirname(SHARED_DEDUP_PATH), exist_ok=True)
+            with open(SHARED_DEDUP_PATH, "w", encoding="utf-8") as f:
+                json.dump(merged_payload, f, ensure_ascii=False)
+        except Exception:
+            pass
+
+    return {
+        "payload": merged_payload,
+        "has_new_for_remote": has_new_for_remote,
+        "added_from_remote": len((rem_aw - set(local_snap["aweme_ids"])) | (rem_vi - set(local_snap["vids"]))),
+        "total_aweme_ids": len(merged_aw),
+        "total_vids": len(merged_vi),
+        "total_title_keys": len(merged_tk),
+    }
 
 
 init_db()

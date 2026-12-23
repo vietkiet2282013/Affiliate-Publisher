@@ -1562,6 +1562,14 @@ def _run_download_job(job_uid: str):
     synced = wdb.sync_all_brands_douyin_folders_to_db(AFFILIATE_ROOT, brands_dict)
     if synced:
         wdb.add_process_log(job_uid, f"📚 Đã đồng bộ thêm {synced} video cũ từ các kênh vào SQLite DB.", "info")
+    # Kéo & hợp nhất danh sách chống trùng chéo Mac <-> Windows từ Google Drive
+    try:
+        from gdrive_video_uploader import sync_douyin_dedup_with_drive
+        dd_res = sync_douyin_dedup_with_drive(pull_only=False)
+        if dd_res.get("success"):
+            wdb.add_process_log(job_uid, f"☁️ {dd_res['message']}", "info")
+    except Exception:
+        pass
 
     stats = wdb.get_brand_db_stats(brand_key)
     tags = b_cfg.get("youtube_tags") or []
@@ -1855,6 +1863,14 @@ def _run_download_job(job_uid: str):
                 f"🎉 Hoàn tất tải {downloaded_now}/{target_count} video vào '{batch_name}'!",
                 "success",
             )
+            if downloaded_now > 0:
+                try:
+                    from gdrive_video_uploader import sync_douyin_dedup_with_drive
+                    dd_after = sync_douyin_dedup_with_drive(pull_only=False)
+                    if dd_after.get("success"):
+                        wdb.add_process_log(job_uid, f"☁️ {dd_after['message']}", "info")
+                except Exception:
+                    pass
             _send_mac_notification(
                 f"📥 Tải xong {brand_name} ({batch_name})",
                 f"Đã tải {downloaded_now}/{target_count} video mới (không trùng). Sẵn sàng Edit!",

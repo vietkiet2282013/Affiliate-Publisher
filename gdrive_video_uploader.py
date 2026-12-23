@@ -1185,3 +1185,103 @@ def cancel_drive_job(job_id: str) -> bool:
             DRIVE_JOBS[job_id]["progress_detail"] = "Đang hủy tiến trình upload..."
             return True
     return False
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# ĐỒNG BỘ FILE CHỐNG TRÙNG DOUYIN (douyin_dedup_shared.json) GIỮA MAC <-> WINDOWS
+# Luôn lưu tại folder gốc cố định 'Affiliate' (MAC_DEFAULT_ROOT_FOLDER_ID)
+# để cả 2 máy đọc/ghi chung 1 file dù khác folder upload video.
+# ═══════════════════════════════════════════════════════════════════════════
+DOUYIN_DEDUP_DRIVE_FILENAME = "douyin_dedup_shared.json"
+_DEDUP_SYNC_LOCK = threading.Lock()
+
+
+def sync_douyin_dedup_with_drive(pull_only: bool = False) -> Dict[str, Any]:
+    """
+    1. Tìm & tải douyin_dedup_shared.json trong thư mục 'Affiliate' trên Google Drive (nếu có).
+    2. Hợp nhất (set-union) với SQLite DB của máy hiện tại + cache cục bộ.
+    3. Nếu có ID mới (hoặc chưa có file trên Drive) và pull_only=False thì upload bản hợp nhất lên lại Drive.
+    """
+    import io
+    import workflow_db as wdb
+    from googleapiclient.http import MediaIoBaseDownload, MediaInMemoryUpload
+
+    with _DEDUP_SYNC_LOCK:
+        creds = _load_drive_credentials()
+        if not creds:
+            # Không có token Drive thì vẫn merge nội bộ
+            m = wdb.merge_and_save_shared_dedup(None)
+            return {
+                "success": False,
+                "message": "Chưa kết nối Google Drive API — chỉ dùng cache cục bộ.",
+                "total_aweme_ids": m["total_aweme_ids"],
+                "total_vids": m["total_vids"],
+                "total_title_keys": m["total_title_keys"],
+            }
+
+        try:
+            service = _build_drive_service()
+            parent_id = MAC_DEFAULT_ROOT_FOLDER_ID
+            q = (
+                f"'{parent_id}' in parents and name = '{DOUYIN_DEDUP_DRIVE_FILENAME}' "
+                "and trashed = false"
+            )
+            found = _execute_with_retry(
+                lambda: service.files().list(q=q, spaces="drive", fields="files(id, name, modifiedTime)", pageSize=5).execute()
+            )
+            files = found.get("files") or []
+            remote_file_id = str(files[0]["id"]) if files else ""
+            remote_data = None
+
+            if remote_file_id:
+                req = service.files().get_media(fileId=remote_file_id)
+                buf = io.BytesIO()
+                downloader = MediaIoBaseDownload(buf, req)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
+                raw_txt = buf.getvalue().decode("utf-8", errors="ignore").strip()
+                if raw_txt:
+                    try:
+                        remote_data = json.loads(raw_txt)
+                    except Exception:
+                        remote_data = None
+
+            merged = wdb.merge_and_save_shared_dedup(remote_data)
+            uploaded = False
+
+            if (not pull_only) and merged["has_new_for_remote"]:
+                raw_bytes = json.dumps(merged["payload"], ensure_ascii=False).encode("utf-8")
+                media = MediaInMemoryUpload(raw_bytes, mimetype="application/json", resumable=False)
+                if remote_file_id:
+                    _execute_with_retry(
+                        lambda: service.files().update(fileId=remote_file_id, media_body=media, fields="id").execute()
+                    )
+                else:
+                    meta = {
+                        "name": DOUYIN_DEDUP_DRIVE_FILENAME,
+                        "parents": [parent_id],
+                    }
+                    created = _execute_with_retry(
+                        lambda: service.files().create(body=meta, media_body=media, fields="id").execute()
+                    )
+                    remote_file_id = str(created.get("id") or "")
+                uploaded = True
+
+            return {
+                "success": True,
+                "file_id": remote_file_id,
+                "uploaded": uploaded,
+                "added_from_remote": merged["added_from_remote"],
+                "total_aweme_ids": merged["total_aweme_ids"],
+                "total_vids": merged["total_vids"],
+                "total_title_keys": merged["total_title_keys"],
+                "message": (
+                    f"Đã đồng bộ chống trùng Drive: {merged['total_aweme_ids']} ID, "
+                    f"{merged['total_vids']} vid, {merged['total_title_keys']} tiêu đề"
+                    + (f" (nhận thêm {merged['added_from_remote']} từ máy kia)" if merged["added_from_remote"] else "")
+                    + (" · đã đẩy bản mới lên Drive" if uploaded else "")
+                ),
+            }
+        except Exception as e:
+            return {"success": False, "message": f"Lỗi đồng bộ douyin_dedup_shared.json: {e}"}
