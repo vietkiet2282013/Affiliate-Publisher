@@ -19,7 +19,45 @@ import re
 import sys
 import json
 import time
-import fcntl
+import threading
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+_CROSS_PLATFORM_LOCK = threading.RLock()
+
+
+def _acquire_file_lock(fh):
+    _CROSS_PLATFORM_LOCK.acquire()
+    try:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+    except Exception:
+        pass
+
+
+def _release_file_lock(fh):
+    try:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    except Exception:
+        pass
+    finally:
+        try:
+            _CROSS_PLATFORM_LOCK.release()
+        except Exception:
+            pass
 import hashlib
 import subprocess
 from datetime import datetime, timezone, timedelta
@@ -144,7 +182,7 @@ def _parse_retry_delay_seconds(err_str: str) -> Optional[int]:
 def _with_state_lock(fn):
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(LOCK_PATH, "a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        _acquire_file_lock(lf)
         try:
             state = {}
             if os.path.exists(STATE_PATH):
@@ -161,13 +199,13 @@ def _with_state_lock(fn):
                 os.replace(tmp_p, STATE_PATH)
             return result
         finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            _release_file_lock(lf)
 
 
 def _with_keys_lock(fn):
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(KEYS_LOCK_PATH, "a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        _acquire_file_lock(lf)
         try:
             data = {"keys": [], "active_hash": ""}
             if os.path.exists(KEYS_PATH):
@@ -186,7 +224,7 @@ def _with_keys_lock(fn):
                 os.replace(tmp_p, KEYS_PATH)
             return result
         finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            _release_file_lock(lf)
 
 
 def _read_env_gemini_keys() -> List[str]:
