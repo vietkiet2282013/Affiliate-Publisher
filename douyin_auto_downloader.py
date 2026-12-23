@@ -1615,13 +1615,24 @@ def _run_download_job(job_uid: str):
                     using_cdp = True
                     wdb.add_process_log(job_uid, "🔗 Đã kết nối Chrome đang mở sẵn (CDP 9222).", "info")
                 except Exception:
-                    context = p.chromium.launch_persistent_context(
-                        user_data_dir=BROWSER_PROFILE_DIR,
-                        headless=False,
-                        viewport={"width": 1280, "height": 860},
-                        args=["--disable-blink-features=AutomationControlled"],
-                    )
-                    wdb.add_process_log(job_uid, "🌐 Đã mở trình duyệt Douyin (profile lưu đăng nhập).", "info")
+                    launch_errs = []
+                    for _ch in ("chrome", "msedge", None):
+                        try:
+                            kw_launch = {
+                                "user_data_dir": BROWSER_PROFILE_DIR,
+                                "headless": False,
+                                "viewport": {"width": 1280, "height": 860},
+                                "args": ["--disable-blink-features=AutomationControlled", "--new-window"],
+                            }
+                            if _ch:
+                                kw_launch["channel"] = _ch
+                            context = p.chromium.launch_persistent_context(**kw_launch)
+                            wdb.add_process_log(job_uid, f"🌐 Đã mở cửa sổ mới trình duyệt ({_ch or 'chromium'}) để tải Douyin (lưu sẵn đăng nhập).", "info")
+                            break
+                        except Exception as _e_l:
+                            launch_errs.append(f"{_ch or 'chromium'}: {_e_l}")
+                    if context is None:
+                        raise RuntimeError("Không mở được trình duyệt nào: " + " | ".join(launch_errs))
 
                 page = context.new_page()
                 captured_api_videos = []
@@ -2310,12 +2321,23 @@ def api_douyin_auto_open_login_browser():
     helper_code = f'''
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
-    ctx = p.chromium.launch_persistent_context(
-        user_data_dir={BROWSER_PROFILE_DIR!r},
-        headless=False,
-        viewport={{"width": 1280, "height": 860}},
-        args=["--disable-blink-features=AutomationControlled"],
-    )
+    ctx = None
+    for _ch in ("chrome", "msedge", None):
+        try:
+            kw = dict(
+                user_data_dir={BROWSER_PROFILE_DIR!r},
+                headless=False,
+                viewport={{"width": 1280, "height": 860}},
+                args=["--disable-blink-features=AutomationControlled", "--new-window"],
+            )
+            if _ch:
+                kw["channel"] = _ch
+            ctx = p.chromium.launch_persistent_context(**kw)
+            break
+        except Exception:
+            continue
+    if ctx is None:
+        raise RuntimeError("Không mở được Google Chrome/Edge trên máy!")
     page = ctx.pages[0] if ctx.pages else ctx.new_page()
     page.goto("https://www.douyin.com/", wait_until="domcontentloaded", timeout=35000)
     try:
