@@ -112,6 +112,22 @@ if sys.platform == "darwin":
             "default_port": 50334,
             "token": "8ac4effe0413b5f21b50e296c1c3362700a033242272e17d",
             "profiles": ["k1ifht4j", "k1ihd7pw"]
+        },
+        {
+            "name": "Nick 11",
+            "key": "nick11",
+            "data_dir": os.path.join(_support, "adspower_global_11"),
+            "default_port": 50335,
+            "token": "",
+            "profiles": []
+        },
+        {
+            "name": "Nick 12",
+            "key": "nick12",
+            "data_dir": os.path.join(_support, "adspower_global_12"),
+            "default_port": 50336,
+            "token": "",
+            "profiles": []
         }
     ]
 else:
@@ -196,6 +212,22 @@ else:
             "default_port": 50334,
             "token": "8ac4effe0413b5f21b50e296c1c3362700a033242272e17d",
             "profiles": ["k1ifht4j", "k1ihd7pw"]
+        },
+        {
+            "name": "Nick 11",
+            "key": "nick11",
+            "data_dir": r"C:\AdsPower_Data11",
+            "default_port": 50335,
+            "token": "",
+            "profiles": []
+        },
+        {
+            "name": "Nick 12",
+            "key": "nick12",
+            "data_dir": r"C:\AdsPower_Data12",
+            "default_port": 50336,
+            "token": "",
+            "profiles": []
         }
     ]
 
@@ -541,7 +573,7 @@ def main():
     need_api_key_list = []
 
     # Quét mở song song cho các app đang chạy
-    with ThreadPoolExecutor(max_workers=10) as executor:
+    with ThreadPoolExecutor(max_workers=max(10, len(INSTANCES))) as executor:
         future_map = {executor.submit(open_single_instance, inst, custom_keys): inst for inst in INSTANCES}
         
         # Thu thập kết quả theo thứ tự INSTANCES ban đầu
@@ -550,18 +582,21 @@ def main():
             name, port, res_list, is_running = future.result()
             instance_results[name] = (port, res_list, is_running)
 
+    total_inst = len(INSTANCES)
     for idx, inst in enumerate(INSTANCES, start=1):
         name = inst["name"]
         port, res_list, is_running = instance_results.get(name, (inst.get("default_port", 50325), [], False))
         
         if not is_running:
-            print(f"[{idx:02d}/10] {name} (Port: {port}):")
-            print(f"   -> ⚠️ App chưa chạy. Bỏ qua (hãy dùng nút 'Mở 10 App AdsPower' trước nếu muốn mở)")
+            print(f"[{idx:02d}/{total_inst}] {name} (Port: {port}):")
+            print(f"   -> ⚠️ App chưa chạy. Bỏ qua (hãy dùng nút 'Mở App AdsPower' trước nếu muốn mở)")
             print()
             continue
 
         running_instances_count += 1
-        print(f"[{idx:02d}/10] {name} (Port: {port}) - [ĐANG CHẠY]:")
+        print(f"[{idx:02d}/{total_inst}] {name} (Port: {port}) - [ĐANG CHẠY]:")
+        if not res_list:
+            print(f"   -> ℹ️ Chưa gắn profile nào trong {name} (Sẵn sàng)")
         for pid, success, msg in res_list:
             total_profiles += 1
             if success:

@@ -79,47 +79,37 @@ if not os.path.exists(os.path.dirname(HISTORY_FILE_PATH)):
 SCRATCH_DIR = os.path.join(os.path.dirname(os.path.dirname(BRANDS_CONFIG_PATH)), "scratch")
 os.makedirs(SCRATCH_DIR, exist_ok=True)
 
-# Bộ Hashtag mặc định theo chuẩn SEO cho từng thương hiệu
+# Bộ Hashtag mặc định theo chuẩn SEO cho từng thương hiệu (100% chữ thường, KHÔNG dùng #shopeehaul)
 BRAND_DEFAULT_HASHTAGS = {
     "noi_that_dung_that": [
-        "NoiThatDungThat", "dogiadungthongminh", "reviewdogiadung", "tienichgiadinh",
-        "meovatcuocsong", "shopeehaul", "affiliatemarketing"
+        "noithatdungthat", "dogiadungthongminh", "reviewdogiadung", "dodungnhabep"
     ],
     "yeu_da_hon_bo": [
-        "YeuDaHonBo", "skincareroutine", "chamsocda", "goclamdep", "reviewmypham",
-        "myphamchinhhang", "dacangbong", "shopeehaul"
+        "yeudahonbo", "skincareroutine", "chamsocda", "reviewmypham", "myphamchinhhang"
     ],
     "review_that_viec_that": [
-        "ReviewThatViecThat", "reviewgiadung", "dogiadungtienich", "tranghiemthucte",
-        "dodungthongminh", "shopeeaffiliate", "trending"
+        "reviewthatviecthat", "reviewgiadung", "dogiadungtienich", "trainghiemthucte"
     ],
     "dung_roi_moi_noi": [
-        "DungRoiMoiNoi", "reviewgiadung", "trainghiemthat", "dogiadungthongminh",
-        "danhgiachanthuc", "shopeecheck", "trending"
+        "dungroimoinoi", "reviewgiadung", "trainghiemthat", "danhgiachanthuc"
     ],
     "setup_phong_xinh": [
-        "SetupPhongXinh", "decorphongngu", "setupbanlamviec", "decorphongtro",
-        "goclamviecdep", "noithatthongminh", "shopeehaul"
+        "setupphongxinh", "decorphongngu", "setupbanlamviec", "decorphongtro"
     ],
     "cham_da_tiet_kiem": [
-        "ChamDaTietKiem", "skincaretietkiem", "chamsocdabindan", "myphamhocsinh",
-        "reviewmypham", "skincaredepda", "shopeecheck"
+        "chamdatietkiem", "skincaretietkiem", "chamsocda", "reviewmypham"
     ],
     "goc_tap_luyen": [
-        "GocTapLuyen", "dungcutapgym", "taptheductainha", "giamcantainha",
-        "reviewdotap", "thietbitapgym", "healthylifestyle"
+        "goctapluyen", "dungcutapgym", "taptheductainha", "reviewdotap"
     ],
     "tu_do_mua_moi": [
-        "TuDoMuaMoi", "thoitrangnu", "outfitdep", "phoidonu", "shopeehaul",
-        "reviewquanao", "stylekorean", "xuhuongthoitrang"
+        "tudomuamoi", "thoitrangnu", "outfitdep", "phoidonu", "reviewquanao"
     ],
     "cham_cong_nghe": [
-        "TramCongNghe", "phukiencongnghe", "docongnghehay", "thietbithongminh",
-        "smartgadgets", "congnghetienich", "shopeecheck"
+        "tramcongnghe", "phukiencongnghe", "docongnghehay", "thietbithongminh"
     ],
     "quan_ao_gia_hoi": [
-        "QuanAoGiaHoi", "thoitranggiare", "quanaonugiare", "sansalequanao",
-        "haulquanaoshopee", "phoidoxinh", "dealhotshopee"
+        "quanaogiahoi", "thoitranggiare", "quanaonugiare", "phoidoxinh"
     ]
 }
 
@@ -550,6 +540,11 @@ Quy tắc bắt buộc:
                 model="gemini-3.8-flash",
                 contents=ai_prompt
             )
+            try:
+                from gemini_quota_monitor import record_gemini_usage
+                record_gemini_usage(api_key, "gemini-3.8-flash", f"Tạo prompt bài viết ({brand_key})")
+            except Exception:
+                pass
             raw_text = (res.text or "").strip()
             # Trích xuất JSON mảng
             m = re.search(r'\[\s*".*?"\s*\]', raw_text, re.DOTALL)
@@ -558,6 +553,12 @@ Quy tắc bắt buộc:
                 if isinstance(prompts_list, list) and len(prompts_list) >= count:
                     return prompts_list[:count]
     except Exception as e_ai:
+        if "429" in str(e_ai) or "RESOURCE_EXHAUSTED" in str(e_ai):
+            try:
+                from gemini_quota_monitor import record_gemini_429
+                record_gemini_429(api_key, "gemini-3.8-flash", f"Tạo prompt bài viết ({brand_key})", str(e_ai))
+            except Exception:
+                pass
         print(f"ℹ️ [AI Prompt Generator] Sử dụng prompt template chuẩn hóa: {e_ai}")
 
     # Template prompt chuẩn hóa theo từ khóa sản phẩm nếu AI text model timeout
@@ -875,38 +876,42 @@ def fetch_product_image_gallery(product_name: str, brand_folder: Optional[str] =
     return product_name, generated_files
 
 
-def generate_photo_caption(brand_key: str, product_name: str) -> str:
-    """Tự động soạn caption chuẩn Hook + Highlight + CTA + Hashtags"""
-    # 1. Chọn Hook
+def generate_photo_caption(brand_key: str, product_name: str, image_count: int = 1) -> str:
+    """Tự động soạn caption bằng Gemini API Key (KHÔNG có câu CTA cũ, hashtag 100% chữ thường)."""
+    try:
+        from gemini_web_image_gen import generate_article_caption_with_gemini
+        res = generate_article_caption_with_gemini(brand_key=brand_key, product_name=product_name, image_count=image_count)
+        if res and res.get("caption"):
+            return res["caption"]
+    except Exception:
+        pass
+
     hook_list = BRAND_HOOK_TEMPLATES.get(brand_key, [
         "Món đồ siêu ưng ý mà mình muốn giới thiệu ngay cho cả nhà nè! ✨",
-        "Đúng là chân ái, vừa đẹp vừa tiện mà giá lại cực kỳ yêu thương 💖",
+        "Đúng là chân ái, vừa đẹp vừa tiện mà dùng hằng ngày cực kỳ thích 💖",
         "Review chân thực cho ai đang phân vân có nên mua món này không nha 🔥"
     ])
     hook = random.choice(hook_list)
 
-    # 2. Làm sạch tên sản phẩm
-    name_clean = re.sub(r'[\s\t\n]+', ' ', str(product_name)).strip()
-    name_clean = re.sub(r'^\[[^\]]+\]\s*', '', name_clean)
-    name_clean = re.sub(r'^\([^\)]+\)\s*', '', name_clean)
+    name_clean = re.sub(r'[\s\t\n]+', ' ', str(product_name or '')).strip()
+    while name_clean.startswith('(') and name_clean.endswith(')') and len(name_clean) > 4:
+        inner = name_clean[1:-1].strip()
+        if inner.count('(') == inner.count(')'):
+            name_clean = inner
+        else:
+            break
 
-    # 3. Điểm nổi bật
     highlights = [
         f"• Tên sản phẩm: {name_clean}",
-        "• Hình ảnh chi tiết thực tế các góc chụp trong album cả nhà lướt xem nha 📸",
+        "• Hình ảnh chi tiết thực tế các góc chụp trong bài cả nhà lướt xem nha 📸",
         "• Thiết kế thông minh, tối ưu công năng và độ bền vượt trội",
-        "• Đang có voucher giảm sâu và freeship cực hời trên Shopee chính hãng"
+        "• Chất lượng hoàn thiện tốt, đáng để trải nghiệm ngay hôm nay"
     ]
 
-    # 4. CTA
-    cta = "👉 Link săn sale chính hãng mình để ngay dưới bình luận nha cả nhà 👇"
+    tags = [t for t in BRAND_DEFAULT_HASHTAGS.get(brand_key, [brand_key.replace("_", ""), "review"]) if str(t).lower() != "shopeehaul"]
+    tags_formatted = " ".join([f"#{str(t).replace(' ', '').lower()}" for t in tags[:5]])
 
-    # 5. Hashtags
-    tags = BRAND_DEFAULT_HASHTAGS.get(brand_key, ["affiliate", "shopeehaul", "review"])
-    tags_formatted = " ".join([f"#{t.replace(' ', '')}" for t in tags[:6]])
-
-    caption_text = f"{hook}\n\n" + "\n".join(highlights) + f"\n\n{cta}\n\n{tags_formatted}"
-    return caption_text
+    return f"{hook}\n\n" + "\n".join(highlights) + f"\n\n{tags_formatted}"
 
 
 def upload_image_to_public_cdn(image_path: str) -> Optional[str]:
@@ -921,38 +926,22 @@ def upload_image_to_public_cdn(image_path: str) -> Optional[str]:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
     }
 
-    # 1. Thử Uguu.se (Tốc độ cực nhanh, ổn định cho Meta Graph API)
-    try:
-        with open(image_path, "rb") as f:
-            r = requests.post("https://uguu.se/upload.php", files={"files[]": f}, timeout=20)
-        d = r.json()
-        if d.get("success") and d.get("files") and len(d["files"]) > 0:
-            url = d["files"][0]["url"]
-            print(f"  ✅ [CDN] Đã tải ảnh lên Uguu: {url}")
-            return url
-    except Exception as e:
-        print(f"  ⚠️ [CDN] Lỗi tải ảnh Uguu: {e}")
+    # Chuẩn hóa tên file khớp định dạng thực tế (JPEG/PNG) để Meta Graph API nhận diện chuẩn
+    with open(image_path, "rb") as _hf:
+        _magic = _hf.read(4)
+    is_png = _magic.startswith(b"\x89PNG")
+    upload_fname = "article_image.png" if is_png else "article_image.jpg"
+    upload_mime = "image/png" if is_png else "image/jpeg"
 
-    # 2. Thử Tmpfiles (Hỗ trợ link download trực tiếp)
-    try:
-        with open(image_path, "rb") as f:
-            r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": f}, timeout=20).json()
-        if r.get("status") == "success":
-            url = r["data"]["url"].replace("tmpfiles.org/", "tmpfiles.org/dl/")
-            print(f"  ✅ [CDN] Đã tải ảnh lên Tmpfiles: {url}")
-            return url
-    except Exception as e:
-        print(f"  ⚠️ [CDN] Lỗi tải ảnh Tmpfiles: {e}")
-
-    # 3. Thử Catbox.moe
+    # 1. Ưu tiên Catbox.moe (trả thẳng file ảnh raw, 100% tương thích Meta Graph API Instagram & Threads)
     try:
         with open(image_path, "rb") as f:
             r = requests.post(
                 "https://catbox.moe/user/api.php",
                 headers=headers,
                 data={"reqtype": "fileupload"},
-                files={"fileToUpload": f},
-                timeout=20
+                files={"fileToUpload": (upload_fname, f, upload_mime)},
+                timeout=25
             )
         if r.status_code == 200 and r.text.strip().startswith("http"):
             url = r.text.strip()
@@ -961,15 +950,15 @@ def upload_image_to_public_cdn(image_path: str) -> Optional[str]:
     except Exception as e:
         print(f"  ⚠️ [CDN] Lỗi tải ảnh Catbox: {e}")
 
-    # 4. Thử Litterbox
+    # 2. Thử Litterbox (24h direct raw file URL, tương thích Meta Graph API)
     try:
         with open(image_path, "rb") as f:
             r = requests.post(
                 "https://litterbox.catbox.moe/resources/internals/api.php",
                 headers=headers,
                 data={"reqtype": "fileupload", "time": "24h"},
-                files={"fileToUpload": f},
-                timeout=20
+                files={"fileToUpload": (upload_fname, f, upload_mime)},
+                timeout=25
             )
         if r.status_code == 200 and r.text.strip().startswith("http"):
             url = r.text.strip()
@@ -977,6 +966,29 @@ def upload_image_to_public_cdn(image_path: str) -> Optional[str]:
             return url
     except Exception as e:
         print(f"  ⚠️ [CDN] Lỗi tải ảnh Litterbox: {e}")
+
+    # 3. Fallback Uguu.se
+    try:
+        with open(image_path, "rb") as f:
+            r = requests.post("https://uguu.se/upload.php", files={"files[]": (upload_fname, f, upload_mime)}, timeout=20)
+        d = r.json()
+        if d.get("success") and d.get("files") and len(d["files"]) > 0:
+            url = d["files"][0]["url"]
+            print(f"  ✅ [CDN] Đã tải ảnh lên Uguu: {url}")
+            return url
+    except Exception as e:
+        print(f"  ⚠️ [CDN] Lỗi tải ảnh Uguu: {e}")
+
+    # 4. Fallback Tmpfiles
+    try:
+        with open(image_path, "rb") as f:
+            r = requests.post("https://tmpfiles.org/api/v1/upload", files={"file": (upload_fname, f, upload_mime)}, timeout=20).json()
+        if r.get("status") == "success":
+            url = r["data"]["url"].replace("tmpfiles.org/", "tmpfiles.org/dl/")
+            print(f"  ✅ [CDN] Đã tải ảnh lên Tmpfiles: {url}")
+            return url
+    except Exception as e:
+        print(f"  ⚠️ [CDN] Lỗi tải ảnh Tmpfiles: {e}")
 
     return None
 
@@ -987,22 +999,30 @@ def publish_daily_photo_post(
     product_name_custom: Optional[str] = None,
     product_link_custom: Optional[str] = None,
     caption_custom: Optional[str] = None,
-    schedule_time: Optional[str] = None
+    schedule_time: Optional[str] = None,
+    custom_image_path: Optional[str] = None,
+    custom_image_paths: Optional[List[str]] = None,
+    publish_mode: str = "api",
 ) -> Dict[str, Any]:
     """
-    Thực hiện quy trình đăng 1 bài viết Album đa ảnh (5-6 ảnh) cho 1 thương hiệu:
-      - Hỗ trợ các nền tảng: Facebook, Instagram, Threads, YouTube.
-      - Hỗ trợ tuỳ chỉnh tên sản phẩm, link, caption, hoặc tự động random từ kho link.
-      - Hỗ trợ Đăng Ngay hoặc Đặt Lịch Hẹn Giờ (schedule_time).
-      - Đăng Facebook: Graph API /{page_id}/feed với attached_media + ghim comment affiliate.
-      - Đăng Threads: Graph Threads API với ảnh, caption và reply comment ghim affiliate link.
-      - Đăng Instagram: Instagram Graph API với ảnh, caption và comment ghim affiliate link.
-      - Đăng YouTube: Thông báo hỗ trợ hoặc link dẫn thẳng tab cộng đồng / kênh.
-      - Ghi log lịch sử (chống trùng lặp 15 ngày khi auto-post).
+    Thực hiện quy trình đăng bài viết ảnh (1 ảnh hoặc Album đa ảnh) cho 1 thương hiệu:
+      - Hỗ trợ 2 chế độ:
+        * publish_mode = "api": Chỉ đăng các nền tảng hỗ trợ API (Facebook, Threads, Instagram — tự động bỏ qua YouTube, Pinterest, TikTok).
+        * publish_mode = "adspower": Đăng qua trình duyệt AdsPower lên tất cả các nền tảng tích chọn (Facebook, Threads, Instagram, YouTube Cộng đồng, TikTok, Pinterest).
+      - Quy tắc số lượng ảnh:
+        * Pinterest: chỉ đăng 1 ảnh đầu tiên (photo_files[0]).
+        * Facebook, Instagram, Threads, YouTube (Cộng đồng), TikTok: đăng TẤT CẢ các ảnh trong photo_files!
     """
+    mode = "adspower" if str(publish_mode or "api").strip().lower() == "adspower" else "api"
     if platforms is None:
-        platforms = ["facebook"]
-    platforms = [p.lower().strip() for p in platforms]
+        platforms = ["facebook", "threads", "instagram"] if mode == "api" else ["facebook", "threads", "instagram", "youtube", "pinterest", "tiktok"]
+    platforms = [p.lower().strip() for p in platforms if p and p.lower().strip() not in ("zalo", "zalovideo")]
+
+    if mode == "api":
+        # 3 nền tảng Pinterest, TikTok, YouTube không đăng được qua API
+        platforms = [p for p in platforms if p in ("facebook", "threads", "instagram")]
+        if not platforms:
+            return {"success": False, "message": "Chế độ API chỉ hỗ trợ Facebook, Threads, Instagram (YouTube, Pinterest, TikTok cần dùng AdsPower)."}
 
     brands = load_brands()
     brand_cfg = brands.get(brand_key)
@@ -1014,8 +1034,8 @@ def publish_daily_photo_post(
     page_id = fb_cfg.get("page_id")
     fb_access_token = fb_cfg.get("access_token")
 
-    # 1. Bảo đảm token Meta còn hạn nếu đăng Facebook hoặc Instagram
-    if "facebook" in platforms or "instagram" in platforms:
+    # 1. Bảo đảm token Meta còn hạn nếu đăng Facebook hoặc Instagram bằng API
+    if mode == "api" and ("facebook" in platforms or "instagram" in platforms):
         try:
             from app import ensure_valid_tokens
             ensure_valid_tokens(brand_key, "facebook")
@@ -1024,73 +1044,112 @@ def publish_daily_photo_post(
         except Exception as te:
             print(f"ℹ️ Kiểm tra token Meta: {te}")
 
-    # 2. Xây dựng danh sách ứng viên sản phẩm để thử nghiệm luân phiên
-    # (Nếu sản phẩm nào không gen được ảnh AI thì tự động chuyển sang sản phẩm kế tiếp trong kho link)
+    # 2. Xây dựng danh sách ứng viên sản phẩm (TUYỆT ĐỐI KHÔNG tự đổi sản phẩm khác nếu người dùng đã chọn/tạo sẵn trên UI!)
+    has_custom_product = bool((product_name_custom or "").strip() or (product_link_custom or "").strip())
     candidates = []
-    if product_name_custom and product_link_custom:
+    if has_custom_product:
         candidates.append({
-            "name": product_name_custom.strip(),
-            "link": product_link_custom.strip()
+            "name": (product_name_custom or "").strip() or "Sản phẩm Shopee nổi bật",
+            "link": (product_link_custom or "").strip()
         })
     else:
         candidates = get_candidate_products_for_brand(brand_key)
         if not candidates:
-            # Fallback lấy 1 sản phẩm ngẫu nhiên
             single = get_random_product_for_brand(brand_key)
             if single:
                 candidates = [single]
 
-    if not candidates:
+    if not candidates and not (custom_image_paths or custom_image_path):
         return {"success": False, "message": f"Không tìm thấy sản phẩm nào trong kho link của kênh {brand_name}"}
 
     folder_path = resolve_brand_folder_path(brand_cfg)
 
     prod_name = ""
     prod_link = ""
-    photo_files = []
-    max_candidates_to_try = 12  # Thử tối đa 12 sản phẩm khác nhau trong kho link
+    photo_files: List[str] = []
+    keep_custom_files = False
+    max_candidates_to_try = 12
 
-    for attempt_idx, candidate in enumerate(candidates[:max_candidates_to_try], start=1):
-        candidate_name = candidate.get("name", "Sản phẩm Shopee")
-        candidate_link = candidate.get("link", "")
-        
-        print(f"\n=======================================================")
-        print(f"🚀 [Article Post - Lựa chọn sản phẩm #{attempt_idx}] Kênh: {brand_name} ({brand_key})")
-        print(f"🌐 Nền tảng chọn: {', '.join(platforms)}")
-        print(f"📦 Đang thử sản phẩm: {candidate_name}")
-        print(f"🔗 Link Shopee: {candidate_link}")
-        if schedule_time:
-            print(f"⏰ Lên lịch hẹn giờ: {schedule_time}")
-        print(f"=======================================================")
+    # Gom danh sách ảnh tùy chỉnh (nhiều ảnh)
+    raw_custom_list: List[str] = []
+    if isinstance(custom_image_paths, list):
+        for p in custom_image_paths:
+            ps = str(p or "").strip()
+            if ps and os.path.exists(ps) and ps not in raw_custom_list:
+                raw_custom_list.append(ps)
+    if custom_image_path and str(custom_image_path).strip():
+        for chunk in re.split(r"[\n|;]+", str(custom_image_path)):
+            ps = chunk.strip()
+            if ps and os.path.exists(ps) and ps not in raw_custom_list:
+                raw_custom_list.append(ps)
 
-        attempt_name, attempt_photos = fetch_product_image_gallery(
-            product_name=candidate_name,
-            brand_folder=folder_path,
-            max_images=5,
-            product_link=candidate_link,
-            brand_key=brand_key
-        )
+    if raw_custom_list:
+        keep_custom_files = True
+        photo_files = raw_custom_list[:10]
+        prod_name = (product_name_custom or "").strip() or (candidates[0].get("name") if candidates else "Sản phẩm Shopee nổi bật")
+        prod_link = (product_link_custom or "").strip() or (candidates[0].get("link") if candidates else "")
+        print(f"🎨 [Article Post - {mode.upper()}] Sử dụng {len(photo_files)} ảnh AI/tùy chỉnh đã tạo sẵn!")
+    else:
+        for attempt_idx, candidate in enumerate(candidates[:max_candidates_to_try], start=1):
+            candidate_name = candidate.get("name", "Sản phẩm Shopee")
+            candidate_link = candidate.get("link", "")
 
-        if attempt_photos and len(attempt_photos) > 0:
-            prod_name = attempt_name or candidate_name
-            prod_link = candidate_link
-            photo_files = attempt_photos
-            print(f"✅ Chuẩn bị bộ ảnh thành công cho: {prod_name} ({len(photo_files)} ảnh)")
-            break
-        else:
-            print(f"⚠️ Không thể tải ảnh cho sản phẩm: '{candidate_name}'")
-            print(f"🔄 Đang tự động chuyển sang sản phẩm tiếp theo...")
+            print(f"\n=======================================================")
+            print(f"🚀 [Article Post - {mode.upper()} - SP #{attempt_idx}] Kênh: {brand_name} ({brand_key})")
+            print(f"🌐 Nền tảng chọn: {', '.join(platforms)}")
+            print(f"📦 Đang thử sản phẩm: {candidate_name}")
+            print(f"🔗 Link Shopee: {candidate_link}")
+            if schedule_time:
+                print(f"⏰ Lên lịch hẹn giờ: {schedule_time}")
+            print(f"=======================================================")
+
+            attempt_name, attempt_photos = fetch_product_image_gallery(
+                product_name=candidate_name,
+                brand_folder=folder_path,
+                max_images=5,
+                product_link=candidate_link,
+                brand_key=brand_key
+            )
+
+            if attempt_photos and len(attempt_photos) > 0:
+                prod_name = attempt_name or candidate_name
+                prod_link = candidate_link
+                photo_files = attempt_photos
+                print(f"✅ Chuẩn bị bộ ảnh thành công cho: {prod_name} ({len(photo_files)} ảnh)")
+                break
+            else:
+                print(f"⚠️ Không thể tải ảnh cho sản phẩm: '{candidate_name}' — thử sản phẩm kế tiếp...")
 
     if not photo_files or not prod_name:
         return {
             "success": False,
-            "message": f"Đã thử qua {min(len(candidates), max_candidates_to_try)} sản phẩm từ comment reels nhưng chưa thể tải ảnh thành công. Vui lòng kiểm tra lại kết nối mạng hoặc nhập sản phẩm khác."
+            "message": f"Chưa có ảnh hợp lệ để đăng cho kênh {brand_name}. Vui lòng bấm '✨ Tạo Bài Viết' hoặc chọn ảnh trước!"
         }
 
-    print(f"📸 Sẵn sàng xuất bản bài post gồm {len(photo_files)} ảnh sản phẩm sắc nét!")
+    print(f"📸 Sẵn sàng xuất bản bài post ({mode.upper()}) gồm {len(photo_files)} ảnh!")
 
-    # 4. Chuẩn bị caption
-    caption = caption_custom.strip() if caption_custom and caption_custom.strip() else generate_photo_caption(brand_key, prod_name)
+    # 4. Chuẩn bị caption (chuẩn hóa hashtag chữ thường, bỏ #shopeehaul & không chứa dòng CTA cũ)
+    caption = caption_custom.strip() if caption_custom and caption_custom.strip() else generate_photo_caption(brand_key, prod_name, image_count=len(photo_files))
+    try:
+        from gemini_web_image_gen import _normalize_article_caption
+        caption = _normalize_article_caption(caption)
+    except Exception:
+        caption = re.sub(r"#([^\s#]+)", lambda m: "#" + m.group(1).lower(), caption)
+        caption = re.sub(r"(?i)(?:^|(?<=\s))#shopeehaul\b[ \t]*", "", caption).strip()
+
+    try:
+        from hashtag_utils import fit_caption_preserving_hashtags, strip_comment_cta_phrases
+    except Exception:
+        def fit_caption_preserving_hashtags(t: str, m: int) -> str:
+            return str(t or "")[:m]
+        def strip_comment_cta_phrases(t: str) -> str:
+            return str(t or "")
+
+    caption = strip_comment_cta_phrases(caption)
+    caption_threads = fit_caption_preserving_hashtags(caption, 495)
+    caption_instagram = fit_caption_preserving_hashtags(caption, 2100)
+    caption_pinterest = fit_caption_preserving_hashtags(caption, 500)
+    caption_tiktok = fit_caption_preserving_hashtags(caption, 2000)
 
     # 5. Xử lý schedule timestamp nếu có
     fb_scheduled_ts = None
@@ -1106,212 +1165,274 @@ def publish_daily_photo_post(
     post_url = ""
     comment_id = ""
 
-    # Chuẩn bị CDN image URL cho các nền tảng yêu cầu URL công khai (Threads, Instagram)
-    cdn_photo_url = None
-    if "threads" in platforms or "instagram" in platforms:
-        first_img = photo_files[0] if photo_files else None
-        if first_img and os.path.exists(first_img):
-            print(f"🌐 Đang upload ảnh đại diện lên CDN công khai cho Threads/Instagram...")
-            cdn_photo_url = upload_image_to_public_cdn(first_img)
+    # Chuẩn bị danh sách CDN image URLs cho Threads & Instagram khi đăng qua API (hỗ trợ Carousel đa ảnh!)
+    cdn_photo_urls: List[str] = []
+    if mode == "api" and ("threads" in platforms or "instagram" in platforms):
+        print(f"🌐 Đang upload {len(photo_files)} ảnh lên CDN công khai cho Threads/Instagram API...")
+        for idx_c, pf_c in enumerate(photo_files[:10], 1):
+            if pf_c and os.path.exists(pf_c):
+                u_cdn = upload_image_to_public_cdn(pf_c)
+                if u_cdn:
+                    cdn_photo_urls.append(u_cdn)
+                else:
+                    print(f"  ⚠️ Không upload được ảnh #{idx_c} lên CDN công khai.")
 
     try:
-        # ─── NỀN TẢNG 1: FACEBOOK PAGE (Multi-photo Album Feed) ───
-        if "facebook" in platforms:
-            if not page_id or not fb_access_token:
-                platform_results["facebook"] = {"success": False, "message": "Thiếu page_id hoặc access_token Facebook"}
-            else:
-                uploaded_media_fbids = []
-                for idx, p_file in enumerate(photo_files, 1):
-                    upload_url = f"https://graph.facebook.com/v21.0/{page_id}/photos"
-                    upload_data = {
-                        "published": "false",
-                        "access_token": fb_access_token
-                    }
-                    with open(p_file, "rb") as pf:
-                        files = {"source": pf}
-                        up_resp = requests.post(upload_url, data=upload_data, files=files, timeout=40)
-                    up_json = up_resp.json()
-                    if "id" in up_json:
-                        uploaded_media_fbids.append({"media_fbid": up_json["id"]})
-                    else:
-                        err_msg = up_json.get("error", {}).get("message", "Upload error")
-                        print(f"   ⚠️ [FB Photo {idx}] Lỗi upload ảnh: {err_msg}")
-
-                if uploaded_media_fbids:
-                    feed_url = f"https://graph.facebook.com/v21.0/{page_id}/feed"
-                    feed_payload = {
-                        "message": caption,
-                        "attached_media": json.dumps(uploaded_media_fbids),
-                        "access_token": fb_access_token
-                    }
-                    if fb_scheduled_ts:
-                        feed_payload["published"] = "false"
-                        feed_payload["scheduled_publish_time"] = fb_scheduled_ts
-
-                    resp = requests.post(feed_url, data=feed_payload, timeout=45)
-                    res_json = resp.json()
-                    if "error" in res_json:
-                        err_msg = res_json["error"].get("message", "Lỗi Facebook Graph API Feed")
-                        print(f"❌ [Facebook API Error] {err_msg}")
-                        platform_results["facebook"] = {"success": False, "message": err_msg}
-                    else:
-                        post_id = res_json.get("id")
-                        post_url = f"https://www.facebook.com/{post_id}"
-                        platform_results["facebook"] = {
-                            "success": True,
-                            "post_id": post_id,
-                            "post_url": post_url,
-                            "is_scheduled": bool(fb_scheduled_ts)
-                        }
-                        print(f"✅ ĐÃ ĐĂNG BÀI VIẾT FACEBOOK THÀNH CÔNG! Post ID: {post_id}")
-
-                        # Bình luận ghim link affiliate (nếu không phải hẹn giờ bí mật)
-                        if not fb_scheduled_ts and post_id:
-                            time.sleep(2)
-                            comment_url = f"https://graph.facebook.com/v21.0/{post_id}/comments"
-                            comment_body = f"👉 Link mua chính hãng và nhận mã giảm giá tại đây nè cả nhà ơi: {prod_link}"
-                            try:
-                                c_resp = requests.post(comment_url, data={"message": comment_body, "access_token": fb_access_token}, timeout=20)
-                                if c_resp.text:
-                                    c_json = c_resp.json()
-                                    comment_id = c_json.get("id", "")
-                                    if comment_id:
-                                        print(f"💬 ✅ Đã bình luận ghim link affiliate FB: {comment_id}")
-                            except Exception as e_cmt:
-                                print(f"⚠️ Không thể tạo bình luận affiliate FB: {e_cmt}")
+        # ═══════════════════════════════════════════════════════════════════════
+        # CHẾ ĐỘ 1: ĐĂNG QUA API (Facebook, Threads, Instagram — hỗ trợ đa ảnh!)
+        # ═══════════════════════════════════════════════════════════════════════
+        if mode == "api":
+            # ─── FACEBOOK PAGE API (Multi-photo Album Feed) ───
+            if "facebook" in platforms:
+                if not page_id or not fb_access_token:
+                    platform_results["facebook"] = {"success": False, "message": "Thiếu page_id hoặc access_token Facebook"}
                 else:
-                    platform_results["facebook"] = {"success": False, "message": "Không upload được ảnh nào lên FB"}
-
-        # ─── NỀN TẢNG 2: THREADS (Official Meta Threads API) ───
-        if "threads" in platforms:
-            th_cfg = brand_cfg.get("threads", {})
-            th_uid = th_cfg.get("user_id")
-            th_tok = th_cfg.get("access_token")
-            # Map username Threads chính xác cho 10 kênh
-            th_usernames = {
-                "noi_that_dung_that": "noithat_dungthat",
-                "dung_roi_moi_noi": "dungroimoinoi",
-                "review_that_viec_that": "reviewthatviecthat",
-                "setup_phong_xinh": "setupphongxinh",
-                "tu_do_mua_moi": "tudomuamoi",
-                "cham_cong_nghe": "tramcongnghe.review",
-                "goc_tap_luyen": "goctapluyen",
-                "cham_da_tiet_kiem": "chamdatietkiem",
-                "quan_ao_gia_hoi": "quanaogiahoi.review",
-                "yeu_da_hon_bo": "yeudahonbo"
-            }
-            th_username = th_usernames.get(brand_key, "")
-
-            if not th_uid or not th_tok:
-                platform_results["threads"] = {"success": False, "message": "Chưa có user_id hoặc access_token Threads"}
-            else:
-                try:
-                    th_create_url = f"https://graph.threads.net/v1.0/{th_uid}/threads"
-                    # Tạo bài viết có ẢNH nếu CDN khả dụng, nếu không fallback TEXT
-                    if cdn_photo_url:
-                        th_payload = {
-                            "media_type": "IMAGE",
-                            "image_url": cdn_photo_url,
-                            "text": caption[:495],
-                            "access_token": th_tok
-                        }
-                    else:
-                        th_payload = {
-                            "media_type": "TEXT",
-                            "text": caption[:495],
-                            "access_token": th_tok
-                        }
-
-                    th_res = requests.post(th_create_url, data=th_payload, timeout=30).json()
-                    if "id" in th_res:
-                        container_id = th_res["id"]
-                        time.sleep(3)
-                        th_pub_url = f"https://graph.threads.net/v1.0/{th_uid}/threads_publish"
-                        th_pub_res = requests.post(th_pub_url, data={"creation_id": container_id, "access_token": th_tok}, timeout=30).json()
-                        if "id" in th_pub_res:
-                            th_post_id = th_pub_res["id"]
-                            th_url = f"https://www.threads.com/@{th_username}/post/{th_post_id}" if th_username else f"https://www.threads.com/post/{th_post_id}"
-                            platform_results["threads"] = {
-                                "success": True,
-                                "post_id": th_post_id,
-                                "post_url": th_url,
-                                "has_image": bool(cdn_photo_url)
-                            }
-                            print(f"✅ ĐÃ ĐĂNG BÀI VIẾT THREADS THÀNH CÔNG! Post ID: {th_post_id}")
-
-                            # Bình luận Reply ghim link affiliate trên Threads
-                            try:
-                                time.sleep(2)
-                                reply_payload = {
-                                    "media_type": "TEXT",
-                                    "text": f"👉 Link săn deal chính hãng và nhận voucher tại đây nè cả nhà: {prod_link}",
-                                    "reply_to_id": th_post_id,
-                                    "access_token": th_tok
-                                }
-                                rep_res = requests.post(th_create_url, data=reply_payload, timeout=30).json()
-                                if "id" in rep_res:
-                                    rep_container = rep_res["id"]
-                                    time.sleep(2)
-                                    requests.post(th_pub_url, data={"creation_id": rep_container, "access_token": th_tok}, timeout=30)
-                                    print(f"💬 ✅ Đã tạo reply ghim link affiliate trên Threads!")
-                            except Exception as e_th_rep:
-                                print(f"⚠️ Không thể tạo reply affiliate Threads: {e_th_rep}")
+                    uploaded_media_fbids = []
+                    for idx, p_file in enumerate(photo_files, 1):
+                        upload_url = f"https://graph.facebook.com/v21.0/{page_id}/photos"
+                        upload_data = {"published": "false", "access_token": fb_access_token}
+                        with open(p_file, "rb") as pf:
+                            up_resp = requests.post(upload_url, data=upload_data, files={"source": pf}, timeout=40)
+                        up_json = up_resp.json()
+                        if "id" in up_json:
+                            uploaded_media_fbids.append({"media_fbid": up_json["id"]})
                         else:
-                            platform_results["threads"] = {"success": False, "message": str(th_pub_res)}
-                    else:
-                        platform_results["threads"] = {"success": False, "message": str(th_res)}
-                except Exception as e_th:
-                    platform_results["threads"] = {"success": False, "message": str(e_th)}
+                            err_msg = up_json.get("error", {}).get("message", "Upload error")
+                            print(f"   ⚠️ [FB Photo {idx}] Lỗi upload ảnh: {err_msg}")
 
-        # ─── NỀN TẢNG 3: INSTAGRAM (Official Meta Instagram Graph API) ───
-        if "instagram" in platforms:
-            ig_cfg = brand_cfg.get("instagram", {})
-            ig_uid = ig_cfg.get("ig_user_id")
-            ig_tok = ig_cfg.get("access_token")
-            # Map username Instagram chính xác cho 10 kênh
-            ig_usernames = {
-                "noi_that_dung_that": "noithat_dungthat",
-                "dung_roi_moi_noi": "dungroimoinoi",
-                "review_that_viec_that": "reviewthatviecthat",
-                "setup_phong_xinh": "setupphongxinh",
-                "tu_do_mua_moi": "tudomuamoi",
-                "cham_cong_nghe": "tramcongnghe.review",
-                "goc_tap_luyen": "goctapluyen",
-                "cham_da_tiet_kiem": "chamdatietkiem",
-                "quan_ao_gia_hoi": "quanaogiahoi.review",
-                "yeu_da_hon_bo": "yeudahonbo"
-            }
-            ig_user = ig_usernames.get(brand_key, "")
-            ig_profile_url = f"https://www.instagram.com/{ig_user}/" if ig_user else f"https://www.instagram.com/"
-
-            if not ig_uid or not ig_tok:
-                platform_results["instagram"] = {"success": False, "message": "Chưa có ig_user_id hoặc access_token Instagram"}
-            else:
-                try:
-                    # Instagram yêu cầu image_url hợp lệ trên public CDN
-                    if not cdn_photo_url:
-                        platform_results["instagram"] = {
-                            "success": True,
-                            "post_url": ig_profile_url,
-                            "message": "Không tạo được ảnh CDN công khai, đã liên kết kênh Instagram"
+                    if uploaded_media_fbids:
+                        feed_url = f"https://graph.facebook.com/v21.0/{page_id}/feed"
+                        feed_payload = {
+                            "message": caption,
+                            "attached_media": json.dumps(uploaded_media_fbids),
+                            "access_token": fb_access_token
                         }
+                        if fb_scheduled_ts:
+                            feed_payload["published"] = "false"
+                            feed_payload["scheduled_publish_time"] = fb_scheduled_ts
+
+                        resp = requests.post(feed_url, data=feed_payload, timeout=45)
+                        res_json = resp.json()
+                        if "error" in res_json:
+                            err_msg = res_json["error"].get("message", "Lỗi Facebook Graph API Feed")
+                            print(f"❌ [Facebook API Error] {err_msg}")
+                            platform_results["facebook"] = {"success": False, "message": err_msg}
+                        else:
+                            post_id = res_json.get("id")
+                            post_url = f"https://www.facebook.com/{post_id}"
+                            platform_results["facebook"] = {
+                                "success": True,
+                                "post_id": post_id,
+                                "post_url": post_url,
+                                "photo_count": len(uploaded_media_fbids),
+                                "is_scheduled": bool(fb_scheduled_ts)
+                            }
+                            print(f"✅ ĐÃ ĐĂNG FACEBOOK API ({len(uploaded_media_fbids)} ảnh)! Post ID: {post_id}")
+
+                            if not fb_scheduled_ts and post_id and prod_link:
+                                time.sleep(2)
+                                comment_url = f"https://graph.facebook.com/v21.0/{post_id}/comments"
+                                comment_body = f"👉 Link mua chính hãng và nhận mã giảm giá tại đây nè cả nhà ơi: {prod_link}"
+                                try:
+                                    c_resp = requests.post(comment_url, data={"message": comment_body, "access_token": fb_access_token}, timeout=20)
+                                    if c_resp.text:
+                                        c_json = c_resp.json()
+                                        comment_id = c_json.get("id", "")
+                                except Exception as e_cmt:
+                                    print(f"⚠️ Không thể tạo bình luận affiliate FB: {e_cmt}")
                     else:
-                        print(f"🚀 [Instagram] Đang tạo media container với ảnh CDN: {cdn_photo_url}...")
+                        platform_results["facebook"] = {"success": False, "message": "Không upload được ảnh nào lên FB"}
+
+            # ─── THREADS API (Single IMAGE hoặc CAROUSEL đa ảnh!) ───
+            if "threads" in platforms:
+                th_cfg = brand_cfg.get("threads", {})
+                th_uid = th_cfg.get("user_id")
+                th_tok = th_cfg.get("access_token")
+                th_usernames = {
+                    "noi_that_dung_that": "noithat_dungthat",
+                    "dung_roi_moi_noi": "dungroimoinoi",
+                    "review_that_viec_that": "reviewthatviecthat",
+                    "setup_phong_xinh": "setupphongxinh",
+                    "tu_do_mua_moi": "tudomuamoi",
+                    "cham_cong_nghe": "tramcongnghe.review",
+                    "goc_tap_luyen": "goctapluyen",
+                    "cham_da_tiet_kiem": "chamdatietkiem",
+                    "quan_ao_gia_hoi": "quanaogiahoi.review",
+                    "yeu_da_hon_bo": "yeudahonbo"
+                }
+                th_username = th_usernames.get(brand_key, "")
+
+                if not th_uid or not th_tok:
+                    platform_results["threads"] = {"success": False, "message": "Chưa có user_id hoặc access_token Threads"}
+                else:
+                    try:
+                        th_create_url = f"https://graph.threads.net/v1.0/{th_uid}/threads"
+                        th_pub_url = f"https://graph.threads.net/v1.0/{th_uid}/threads_publish"
+                        container_id = None
+
+                        if len(cdn_photo_urls) >= 2:
+                            child_ids = []
+                            for u_img in cdn_photo_urls[:10]:
+                                c_res = requests.post(
+                                    th_create_url,
+                                    data={"media_type": "IMAGE", "image_url": u_img, "is_carousel_item": "true", "access_token": th_tok},
+                                    timeout=30
+                                ).json()
+                                if "id" in c_res:
+                                    child_ids.append(c_res["id"])
+                                time.sleep(0.6)
+                            if len(child_ids) >= 2:
+                                th_res = requests.post(
+                                    th_create_url,
+                                    data={
+                                        "media_type": "CAROUSEL",
+                                        "children": ",".join(child_ids),
+                                        "text": caption_threads,
+                                        "access_token": th_tok
+                                    },
+                                    timeout=35
+                                ).json()
+                                container_id = th_res.get("id")
+                            elif len(child_ids) == 1:
+                                th_res = requests.post(
+                                    th_create_url,
+                                    data={"media_type": "IMAGE", "image_url": cdn_photo_urls[0], "text": caption_threads, "access_token": th_tok},
+                                    timeout=30
+                                ).json()
+                                container_id = th_res.get("id")
+                            else:
+                                th_res = {"error": "Không tạo được item carousel Threads"}
+                        elif len(cdn_photo_urls) == 1:
+                            th_res = requests.post(
+                                th_create_url,
+                                data={"media_type": "IMAGE", "image_url": cdn_photo_urls[0], "text": caption_threads, "access_token": th_tok},
+                                timeout=30
+                            ).json()
+                            container_id = th_res.get("id")
+                        else:
+                            th_res = requests.post(
+                                th_create_url,
+                                data={"media_type": "TEXT", "text": caption_threads, "access_token": th_tok},
+                                timeout=30
+                            ).json()
+                            container_id = th_res.get("id")
+
+                        if container_id:
+                            time.sleep(4 if len(cdn_photo_urls) >= 2 else 3)
+                            th_pub_res = requests.post(th_pub_url, data={"creation_id": container_id, "access_token": th_tok}, timeout=35).json()
+                            if "id" in th_pub_res:
+                                th_post_id = th_pub_res["id"]
+                                th_url = f"https://www.threads.com/@{th_username}/post/{th_post_id}" if th_username else f"https://www.threads.com/post/{th_post_id}"
+                                platform_results["threads"] = {
+                                    "success": True,
+                                    "post_id": th_post_id,
+                                    "post_url": th_url,
+                                    "photo_count": len(cdn_photo_urls),
+                                    "has_image": len(cdn_photo_urls) > 0
+                                }
+                                print(f"✅ ĐÃ ĐĂNG THREADS API ({len(cdn_photo_urls)} ảnh)! Post ID: {th_post_id}")
+
+                                if prod_link:
+                                    try:
+                                        time.sleep(2)
+                                        rep_res = requests.post(
+                                            th_create_url,
+                                            data={
+                                                "media_type": "TEXT",
+                                                "text": f"👉 Link săn deal chính hãng và nhận voucher tại đây nè cả nhà: {prod_link}",
+                                                "reply_to_id": th_post_id,
+                                                "access_token": th_tok
+                                            },
+                                            timeout=30
+                                        ).json()
+                                        if "id" in rep_res:
+                                            time.sleep(2)
+                                            requests.post(th_pub_url, data={"creation_id": rep_res["id"], "access_token": th_tok}, timeout=30)
+                                    except Exception as e_th_rep:
+                                        print(f"⚠️ Không thể tạo reply affiliate Threads: {e_th_rep}")
+                            else:
+                                platform_results["threads"] = {"success": False, "message": str(th_pub_res)}
+                        else:
+                            platform_results["threads"] = {"success": False, "message": str(th_res)}
+                    except Exception as e_th:
+                        platform_results["threads"] = {"success": False, "message": str(e_th)}
+
+            # ─── INSTAGRAM API (Single IMAGE hoặc CAROUSEL đa ảnh!) ───
+            if "instagram" in platforms:
+                ig_cfg = brand_cfg.get("instagram", {})
+                ig_uid = ig_cfg.get("ig_user_id")
+                ig_tok = ig_cfg.get("access_token")
+                ig_usernames = {
+                    "noi_that_dung_that": "noithat_dungthat",
+                    "dung_roi_moi_noi": "dungroimoinoi",
+                    "review_that_viec_that": "reviewthatviecthat",
+                    "setup_phong_xinh": "setupphongxinh",
+                    "tu_do_mua_moi": "tudomuamoi",
+                    "cham_cong_nghe": "tramcongnghe.review",
+                    "goc_tap_luyen": "goctapluyen",
+                    "cham_da_tiet_kiem": "chamdatietkiem",
+                    "quan_ao_gia_hoi": "quanaogiahoi.review",
+                    "yeu_da_hon_bo": "yeudahonbo"
+                }
+                ig_user = ig_usernames.get(brand_key, "")
+                ig_profile_url = f"https://www.instagram.com/{ig_user}/" if ig_user else "https://www.instagram.com/"
+
+                if not ig_uid or not ig_tok:
+                    platform_results["instagram"] = {"success": False, "message": "Chưa có ig_user_id hoặc access_token Instagram"}
+                elif not cdn_photo_urls:
+                    platform_results["instagram"] = {"success": False, "post_url": ig_profile_url, "message": "Không tạo được ảnh CDN công khai cho Instagram API."}
+                else:
+                    try:
                         ig_media_url = f"https://graph.facebook.com/v21.0/{ig_uid}/media"
-                        ig_media_payload = {
-                            "image_url": cdn_photo_url,
-                            "caption": caption[:2100],
-                            "access_token": ig_tok
-                        }
-                        ig_m_res = requests.post(ig_media_url, data=ig_media_payload, timeout=35).json()
-                        if "id" in ig_m_res:
-                            ig_creation_id = ig_m_res["id"]
-                            time.sleep(3)
-                            ig_pub_url = f"https://graph.facebook.com/v21.0/{ig_uid}/media_publish"
+                        ig_pub_url = f"https://graph.facebook.com/v21.0/{ig_uid}/media_publish"
+                        ig_creation_id = None
+                        ig_m_res = {}
+
+                        if len(cdn_photo_urls) >= 2:
+                            print(f"🚀 [Instagram API] Đang tạo Carousel gồm {len(cdn_photo_urls)} ảnh...")
+                            child_ids = []
+                            for u_img in cdn_photo_urls[:10]:
+                                c_res = requests.post(
+                                    ig_media_url,
+                                    data={"image_url": u_img, "is_carousel_item": "true", "access_token": ig_tok},
+                                    timeout=35
+                                ).json()
+                                if "id" in c_res:
+                                    child_ids.append(c_res["id"])
+                                time.sleep(0.8)
+                            if len(child_ids) >= 2:
+                                ig_m_res = requests.post(
+                                    ig_media_url,
+                                    data={
+                                        "media_type": "CAROUSEL",
+                                        "children": ",".join(child_ids),
+                                        "caption": caption_instagram,
+                                        "access_token": ig_tok
+                                    },
+                                    timeout=35
+                                ).json()
+                                ig_creation_id = ig_m_res.get("id")
+                            elif len(child_ids) == 1:
+                                ig_m_res = requests.post(
+                                    ig_media_url,
+                                    data={"image_url": cdn_photo_urls[0], "caption": caption_instagram, "access_token": ig_tok},
+                                    timeout=35
+                                ).json()
+                                ig_creation_id = ig_m_res.get("id")
+                        else:
+                            print(f"🚀 [Instagram API] Đang tạo media container 1 ảnh CDN...")
+                            ig_m_res = requests.post(
+                                ig_media_url,
+                                data={"image_url": cdn_photo_urls[0], "caption": caption_instagram, "access_token": ig_tok},
+                                timeout=35
+                            ).json()
+                            ig_creation_id = ig_m_res.get("id")
+
+                        if ig_creation_id:
+                            time.sleep(5 if len(cdn_photo_urls) >= 2 else 3)
                             ig_pub_res = requests.post(ig_pub_url, data={"creation_id": ig_creation_id, "access_token": ig_tok}, timeout=35).json()
                             if "id" in ig_pub_res:
                                 ig_post_id = ig_pub_res["id"]
-                                # Lấy permalink bài viết Instagram thật
                                 ig_post_url = ig_profile_url
                                 try:
                                     info_res = requests.get(
@@ -1328,33 +1449,35 @@ def publish_daily_photo_post(
                                     "success": True,
                                     "post_id": ig_post_id,
                                     "post_url": ig_post_url,
-                                    "message": "Đã xuất bản ảnh và caption lên Instagram Feed thành công!"
+                                    "photo_count": len(cdn_photo_urls),
+                                    "message": f"Đã xuất bản {len(cdn_photo_urls)} ảnh lên Instagram Feed thành công!"
                                 }
-                                print(f"✅ ĐÃ ĐĂNG BÀI VIẾT INSTAGRAM THÀNH CÔNG! Post ID: {ig_post_id} -> {ig_post_url}")
+                                print(f"✅ ĐÃ ĐĂNG INSTAGRAM API ({len(cdn_photo_urls)} ảnh)! Post ID: {ig_post_id} -> {ig_post_url}")
 
-                                # Tạo bình luận ghim link affiliate trên Instagram
-                                try:
-                                    time.sleep(2)
-                                    cmt_ig_url = f"https://graph.facebook.com/v21.0/{ig_post_id}/comments"
-                                    cmt_ig_payload = {
-                                        "message": f"👉 Mua chính hãng và nhận mã giảm giá tại: {prod_link}",
-                                        "access_token": ig_tok
-                                    }
-                                    c_res = requests.post(cmt_ig_url, data=cmt_ig_payload, timeout=20).json()
-                                    if "id" in c_res:
-                                        print(f"💬 ✅ Đã bình luận ghim link affiliate Instagram: {c_res['id']}")
-                                except Exception as e_ig_cmt:
-                                    print(f"⚠️ Không thể tạo bình luận affiliate IG: {e_ig_cmt}")
+                                if prod_link:
+                                    try:
+                                        time.sleep(2)
+                                        requests.post(
+                                            f"https://graph.facebook.com/v21.0/{ig_post_id}/comments",
+                                            data={"message": f"👉 Mua chính hãng và nhận mã giảm giá tại: {prod_link}", "access_token": ig_tok},
+                                            timeout=20
+                                        )
+                                    except Exception as e_ig_cmt:
+                                        print(f"⚠️ Không thể tạo bình luận affiliate IG: {e_ig_cmt}")
                             else:
                                 platform_results["instagram"] = {"success": False, "message": str(ig_pub_res)}
                         else:
                             platform_results["instagram"] = {"success": False, "message": str(ig_m_res)}
-                except Exception as e_ig:
-                    platform_results["instagram"] = {"success": False, "message": str(e_ig)}
+                    except Exception as e_ig:
+                        platform_results["instagram"] = {"success": False, "message": str(e_ig)}
 
-        # ─── NỀN TẢNG 4: YOUTUBE (Community Post / Channel) ───
-        if "youtube" in platforms:
-            # Map YouTube Channel Handles chính xác cho 10 kênh
+        # ═══════════════════════════════════════════════════════════════════════
+        # CHẾ ĐỘ 2: ĐĂNG QUA ADSPOWER (FB, IG, Threads, YT Cộng đồng, TikTok, Pinterest)
+        # - Pinterest: chỉ 1 ảnh đầu tiên (photo_files[0])
+        # - FB, IG, Threads, YT Cộng đồng, TikTok: TẤT CẢ ảnh trong photo_files!
+        # ═══════════════════════════════════════════════════════════════════════
+        else:
+            adspower_id = brand_cfg.get("adspower_id") or ""
             yt_handles = {
                 "noi_that_dung_that": "@noithatdungthat-ntdt",
                 "dung_roi_moi_noi": "@dungroi_moinoi",
@@ -1365,17 +1488,101 @@ def publish_daily_photo_post(
                 "goc_tap_luyen": "@goctapluyen.review",
                 "cham_da_tiet_kiem": "@chamdatietkiem",
                 "quan_ao_gia_hoi": "@quanaogiahoi",
-                "yeu_da_hon_bo": "@yeudahonbo"
+                "yeu_da_hon_bo": "@yeudahonbo",
+                "boc_phot_my_pham": "@bocphotmypham.review",
             }
-            yt_handle = yt_handles.get(brand_key, "")
-            yt_channel_url = f"https://www.youtube.com/{yt_handle}/community" if yt_handle else "https://www.youtube.com/"
+            ig_usernames = {
+                "noi_that_dung_that": "noithat_dungthat",
+                "dung_roi_moi_noi": "dungroimoinoi",
+                "review_that_viec_that": "reviewthatviecthat",
+                "setup_phong_xinh": "setupphongxinh",
+                "tu_do_mua_moi": "tudomuamoi",
+                "cham_cong_nghe": "tramcongnghe.review",
+                "goc_tap_luyen": "goctapluyen",
+                "cham_da_tiet_kiem": "chamdatietkiem",
+                "quan_ao_gia_hoi": "quanaogiahoi.review",
+                "yeu_da_hon_bo": "yeudahonbo"
+            }
+            yt_handle = (brand_cfg.get("youtube") or {}).get("handle") or yt_handles.get(brand_key, "")
+            ig_user_cfg = (brand_cfg.get("instagram") or {}).get("username") or ig_usernames.get(brand_key, "")
+            th_user_cfg = (brand_cfg.get("threads") or {}).get("username") or ig_user_cfg
+            yt_comm_url = f"https://www.youtube.com/{yt_handle}/community" if yt_handle else "https://www.youtube.com/"
+            yt_caption_full = caption.strip()
+            if prod_link and prod_link not in yt_caption_full:
+                yt_caption_full = f"{yt_caption_full}\n\n👉 {prod_link}"
 
-            platform_results["youtube"] = {
-                "success": True,
-                "post_url": yt_channel_url,
-                "message": "Đã tạo nội dung giới thiệu sản phẩm và liên kết kênh YouTube thành công!"
-            }
-            print(f"✅ [YouTube] Đã tạo bài viết và liên kết kênh: {yt_channel_url}")
+            if not adspower_id:
+                for p in platforms:
+                    platform_results[p] = {"success": False, "message": f"Kênh {brand_name} chưa cấu hình adspower_id."}
+            else:
+                win_platforms = [("youtube_community" if p == "youtube" else p) for p in platforms]
+                cmt_str = f"👉 Link mua chính hãng và nhận mã giảm giá tại đây nè cả nhà: {prod_link}" if prod_link else ""
+                comments_map = {
+                    "facebook": [cmt_str] if cmt_str else [],
+                    "instagram": [cmt_str] if cmt_str else [],
+                    "threads": [cmt_str] if cmt_str else [],
+                    "pinterest": [prod_link] if prod_link else [],
+                    "tiktok": [cmt_str] if cmt_str else [],
+                }
+                caption_map = {
+                    "facebook": caption,
+                    "instagram": caption_instagram,
+                    "threads": caption_threads,
+                    "youtube_community": yt_caption_full,
+                    "pinterest": caption_pinterest,
+                    "tiktok": caption_tiktok,
+                }
+                expected_usernames = {
+                    "youtube": yt_handle,
+                    "instagram": ig_user_cfg,
+                    "threads": th_user_cfg,
+                }
+                from remote_bridge import execute_adspower_platforms_on_windows
+                ads_task_id = f"art_ads_{brand_key}_{int(time.time())}"
+                ads_task_stub = {"logs": [], "progress": 0, "progress_detail": f"Đang đăng {len(photo_files)} ảnh qua AdsPower ({', '.join(platforms)})..."}
+                win_res = execute_adspower_platforms_on_windows(
+                    task_id=ads_task_id,
+                    task=ads_task_stub,
+                    cancelled_tasks=set(),
+                    brand_key=brand_key,
+                    brand_name=brand_name,
+                    adspower_id=adspower_id,
+                    mac_video_path=photo_files[0],
+                    title=prod_name[:100],
+                    caption=caption,
+                    win_platforms=win_platforms,
+                    comments_map=comments_map,
+                    expected_usernames=expected_usernames,
+                    youtube_tags=[],
+                    privacy="public",
+                    is_manual=False,
+                    tiktok_as_draft=False,
+                    schedule_time=schedule_time,
+                    caption_map=caption_map,
+                    extra_media_paths=photo_files,
+                )
+                succ_set = set(win_res.get("successful_platforms") or [])
+                res_map = win_res.get("results") or {}
+                res_map_low = {str(k).lower(): v for k, v in res_map.items()}
+                for p in platforms:
+                    wp = "youtube_community" if p == "youtube" else p
+                    ok_p = wp in succ_set or p in succ_set
+                    msg_p = res_map_low.get(p) or res_map_low.get(wp) or (
+                        f"Đã đăng {1 if p == 'pinterest' else len(photo_files)} ảnh lên {p.capitalize()} qua AdsPower!"
+                        if ok_p else f"Lỗi đăng {p.capitalize()} qua AdsPower"
+                    )
+                    default_url = (
+                        yt_comm_url if p == "youtube"
+                        else ("https://www.pinterest.com/" if p == "pinterest"
+                        else ("https://www.tiktok.com/" if p == "tiktok" else ""))
+                    )
+                    p_url_val = str(msg_p) if str(msg_p).startswith("http") else default_url
+                    platform_results[p] = {
+                        "success": ok_p,
+                        "post_url": p_url_val,
+                        "photo_count": 1 if p == "pinterest" else len(photo_files),
+                        "message": str(msg_p),
+                    }
 
         # Ghi lịch sử đăng để chống lặp 15 ngày
         history = load_photo_history()
@@ -1388,6 +1595,7 @@ def publish_daily_photo_post(
             "post_url": post_url,
             "photo_count": len(photo_files),
             "comment_id": comment_id,
+            "publish_mode": mode,
             "platforms": platforms,
             "platform_results": platform_results,
             "is_scheduled": bool(schedule_time),
@@ -1407,6 +1615,7 @@ def publish_daily_photo_post(
             "product_name": prod_name,
             "product_link": prod_link,
             "comment_id": comment_id,
+            "publish_mode": mode,
             "platforms": platforms,
             "platform_results": platform_results,
             "is_scheduled": bool(schedule_time),
@@ -1417,25 +1626,35 @@ def publish_daily_photo_post(
         print(f"❌ Lỗi ngoại lệ khi đăng bài viết: {e}")
         return {"success": False, "message": str(e), "platform_results": platform_results}
     finally:
-        # Dọn dẹp các file ảnh tạm trong scratch
-        for p_file in photo_files:
-            if p_file and os.path.exists(p_file):
-                try:
-                    os.remove(p_file)
-                except Exception:
-                    pass
+        # Chỉ dọn dẹp các file ảnh tạm trong scratch (KHÔNG xóa ảnh AI đã lưu vào _article_images của kênh!)
+        if not keep_custom_files:
+            for p_file in photo_files:
+                if p_file and os.path.exists(p_file) and "_article_images" not in p_file:
+                    try:
+                        os.remove(p_file)
+                    except Exception:
+                        pass
 
 
-def run_daily_photo_job(platforms: Optional[List[str]] = None, schedule_time: Optional[str] = None) -> List[Dict[str, Any]]:
+def run_daily_photo_job(
+    platforms: Optional[List[str]] = None,
+    schedule_time: Optional[str] = None,
+    publish_mode: str = "api",
+    image_source: str = "chrome",
+    image_count: int = 1,
+) -> List[Dict[str, Any]]:
     """
-    Chạy tác vụ đăng bài viết ảnh hàng ngày cho tất cả 10 thương hiệu.
-    Hỗ trợ chọn nền tảng và hẹn giờ đăng đồng loạt.
+    Chạy tác vụ đăng bài viết ảnh cho tất cả thương hiệu.
+    Hỗ trợ chọn nền tảng, chế độ API/AdsPower và hẹn giờ đăng đồng loạt.
     """
+    mode = "adspower" if str(publish_mode or "api").strip().lower() == "adspower" else "api"
     if platforms is None:
-        platforms = ["facebook", "threads", "instagram", "youtube"]
+        platforms = ["facebook", "threads", "instagram"] if mode == "api" else ["facebook", "threads", "instagram", "youtube", "pinterest", "tiktok"]
+    if mode == "api":
+        platforms = [p for p in platforms if p in ("facebook", "threads", "instagram")]
 
     print(f"\n=======================================================")
-    print(f"🌅 BẮT ĐẦU JOB ĐĂNG BÀI VIẾT CHO 10 THƯƠNG HIỆU (4 NỀN TẢNG)")
+    print(f"🌅 BẮT ĐẦU JOB ĐĂNG BÀI VIẾT ĐỒNG LOẠT ({mode.upper()})")
     print(f"⏰ Thời gian: {datetime.now().strftime('%H:%M:%S %d/%m/%Y')}")
     print(f"🌐 Nền tảng: {', '.join(platforms)}")
     if schedule_time:
@@ -1451,7 +1670,8 @@ def run_daily_photo_job(platforms: Optional[List[str]] = None, schedule_time: Op
         res = publish_daily_photo_post(
             brand_key=b_key,
             platforms=platforms,
-            schedule_time=schedule_time
+            schedule_time=schedule_time,
+            publish_mode=mode,
         )
         results.append(res)
 

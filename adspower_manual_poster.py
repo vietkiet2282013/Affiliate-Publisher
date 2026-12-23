@@ -6,6 +6,7 @@ Hỗ trợ đăng ở chế độ riêng tư (Private/Unlisted) và tự động
 """
 
 import os
+import re
 import sys
 import time
 import json
@@ -14,14 +15,16 @@ from typing import Optional, Dict, Any, List
 from playwright.sync_api import sync_playwright, BrowserContext, Page
 
 try:
-    from hashtag_utils import sanitize_caption_hashtags, to_clean_hashtag
+    from hashtag_utils import sanitize_caption_hashtags, to_clean_hashtag, strip_comment_cta_phrases
 except ImportError:
     try:
-        from .hashtag_utils import sanitize_caption_hashtags, to_clean_hashtag
+        from .hashtag_utils import sanitize_caption_hashtags, to_clean_hashtag, strip_comment_cta_phrases
     except ImportError:
         def sanitize_caption_hashtags(text: str) -> str:
             return text
         def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
+            return text
+        def strip_comment_cta_phrases(text: str) -> str:
             return text
 
 if sys.platform == "win32":
@@ -103,6 +106,7 @@ def _probe_instagram_share_state(page) -> Dict[str, Any]:
                 'đang chia sẻ',
                 'đang lên lịch',
                 'đang tải lên',
+                'đang xử lý',
                 'sharing',
                 'scheduling',
                 'uploading',
@@ -143,7 +147,8 @@ def _probe_instagram_share_state(page) -> Dict[str, Any]:
                     if (href) postHref = href;
                 }
 
-                const uploadingMatch = uploadingPhrases.some(p => lowTxt.includes(p)) || !!d.querySelector('[role="progressbar"]');
+                const uploadingMatch = uploadingPhrases.some(p => lowTxt.includes(p))
+                    || !!d.querySelector('[role="progressbar"], svg[aria-label*="Đang tải" i], svg[aria-label*="Loading" i]');
                 const confirmMatch = confirmPhrases.some(p => lowTxt.includes(p));
 
                 const dRect = d.getBoundingClientRect();
@@ -161,7 +166,7 @@ def _probe_instagram_share_state(page) -> Dict[str, Any]:
                 if (uploadingMatch && !confirmMatch) {
                     isUploading = true;
                 }
-                if (confirmMatch || postHref || (hasDoneBtn && !uploadingMatch && !hasComposer)) {
+                if ((confirmMatch || postHref || (hasDoneBtn && !hasComposer)) && !uploadingMatch) {
                     confirmed = true;
                 }
                 if (!confirmMatch && !uploadingMatch) {
@@ -225,6 +230,172 @@ def _click_instagram_done_button(page) -> bool:
     except Exception:
         pass
     return False
+
+
+_IG_SHORTCODE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+def _extract_ig_shortcode(url: str) -> str:
+    """Trích xuất shortcode từ URL dạng /reel/<CODE>/ hoặc /p/<CODE>/."""
+    if not url:
+        return ""
+    m = re.search(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)", str(url))
+    return m.group(1) if m else ""
+
+
+def _ig_shortcode_to_pk(shortcode: str) -> str:
+    """Chuyển đổi Instagram shortcode (base64 URL-safe) sang numeric media_pk chuẩn xác."""
+    sc = (shortcode or "").strip()
+    if not sc:
+        return ""
+    n = 0
+    for ch in sc:
+        idx = _IG_SHORTCODE_ALPHABET.find(ch)
+        if idx < 0:
+            return ""
+        n = n * 64 + idx
+    return str(n)
+
+
+def _ig_fetch_media_info_playwright(page, media_pk: str) -> Dict[str, Any]:
+    """Đọc metadata + caption hiện tại trên server Instagram cho media_pk qua phiên đã đăng nhập."""
+    try:
+        res = page.evaluate(
+            """async (pk) => {
+                try {
+                    const claim = sessionStorage.getItem('www-claim-v2') || '0';
+                    const r = await fetch(`/api/v1/media/${encodeURIComponent(pk)}/info/`, {
+                        credentials: 'include',
+                        headers: {
+                            'x-ig-app-id': '936619743392459',
+                            'x-ig-www-claim': claim,
+                            'x-requested-with': 'XMLHttpRequest'
+                        }
+                    });
+                    if (!r.ok) return { ok: false, status: r.status };
+                    const j = await r.json();
+                    const it = (j && Array.isArray(j.items) && j.items[0]) ? j.items[0] : {};
+                    const capTxt = (it.caption && typeof it.caption.text === 'string') ? it.caption.text : '';
+                    return {
+                        ok: true,
+                        status: r.status,
+                        pk: String(it.pk || pk),
+                        code: String(it.code || ''),
+                        taken_at: Number(it.taken_at || 0),
+                        caption_text: capTxt
+                    };
+                } catch (e) {
+                    return { ok: false, error: String(e && e.message || e) };
+                }
+            }""",
+            str(media_pk),
+        )
+        return res if isinstance(res, dict) else {"ok": False}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _ig_edit_media_caption_playwright(page, media_pk: str, caption_text: str) -> Dict[str, Any]:
+    """Cập nhật bù caption trực tiếp qua endpoint /api/v1/media/{pk}/edit_media/ chuẩn PolarisInstapi (JSON + jazoest) và xác minh lại."""
+    try:
+        res = page.evaluate(
+            """async ({ pk, caption }) => {
+                try {
+                    const csrftoken = (document.cookie.match(/csrftoken=([^;]+)/) || [])[1] || '';
+                    let jSum = 0;
+                    for (let i = 0; i < csrftoken.length; i++) jSum += csrftoken.charCodeAt(i);
+                    const jazoest = '2' + String(jSum);
+                    const claim = sessionStorage.getItem('www-claim-v2') || '0';
+                    const r = await fetch(`/api/v1/media/${encodeURIComponent(pk)}/edit_media/`, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: {
+                            'content-type': 'application/json',
+                            'x-csrftoken': csrftoken,
+                            'x-ig-app-id': '936619743392459',
+                            'x-ig-www-claim': claim,
+                            'x-asbd-id': '129477',
+                            'x-requested-with': 'XMLHttpRequest'
+                        },
+                        body: JSON.stringify({
+                            caption_text: caption,
+                            jazoest: jazoest
+                        })
+                    });
+                    const rawText = await r.text();
+                    let savedText = '';
+                    try {
+                        const j = JSON.parse(rawText);
+                        savedText = (j && j.media && j.media.caption && typeof j.media.caption.text === 'string')
+                            ? j.media.caption.text : '';
+                    } catch (_) {}
+                    // Xác minh lại từ /info/ để chắc chắn server đã lưu
+                    if (r.ok && !savedText) {
+                        try {
+                            const r2 = await fetch(`/api/v1/media/${encodeURIComponent(pk)}/info/`, {
+                                credentials: 'include',
+                                headers: {
+                                    'x-ig-app-id': '936619743392459',
+                                    'x-ig-www-claim': claim,
+                                    'x-requested-with': 'XMLHttpRequest'
+                                }
+                            });
+                            if (r2.ok) {
+                                const j2 = await r2.json();
+                                const it2 = (j2 && Array.isArray(j2.items) && j2.items[0]) ? j2.items[0] : {};
+                                savedText = (it2.caption && typeof it2.caption.text === 'string') ? it2.caption.text : '';
+                            }
+                        } catch (_) {}
+                    }
+                    return {
+                        ok: r.ok && savedText.trim().length > 0,
+                        status: r.status,
+                        saved_len: savedText.trim().length,
+                        saved_preview: savedText.slice(0, 80),
+                        body_preview: rawText.slice(0, 200)
+                    };
+                } catch (e) {
+                    return { ok: false, error: String(e && e.message || e) };
+                }
+            }""",
+            {"pk": str(media_pk), "caption": caption_text},
+        )
+        return res if isinstance(res, dict) else {"ok": False}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def _is_ig_caption_present(existing_caption: str, target_caption: str) -> bool:
+    """Kiểm tra caption trên server đã khớp với caption cần đăng chưa."""
+    ex = re.sub(r"\s+", " ", (existing_caption or "").strip()).lower()
+    tg = re.sub(r"\s+", " ", (target_caption or "").strip()).lower()
+    if not tg:
+        return True
+    if not ex:
+        return False
+    probe = tg[: min(20, len(tg))]
+    return (probe in ex) or (len(ex) >= max(10, int(len(tg) * 0.5)))
+
+
+def _safe_close_instagram_page(context: BrowserContext, page: Page, progress_cb=None, label: str = "Instagram") -> bool:
+    """Chỉ đóng tab Instagram khi chắc chắn đã đăng xong 100%, không còn loading/uploading và không phải tab cuối cùng."""
+    try:
+        time.sleep(2.0)
+        final_state = _probe_instagram_share_state(page)
+        if final_state.get("isUploading") or final_state.get("hasComposer"):
+            if progress_cb:
+                progress_cb(85, f"⚠️ [{label}] Phát hiện tab vẫn đang tải/loading → giữ nguyên tab, KHÔNG đóng!")
+            return False
+        if len(context.pages) > 1:
+            page.close()
+            if progress_cb:
+                progress_cb(85, f"✅ [{label}] Đã xác nhận đăng xong 100% → đã tự động đóng tab {label}!")
+            return True
+        if progress_cb:
+            progress_cb(85, f"✅ [{label}] Đã hoàn tất đăng 100% (giữ lại tab cuối để profile AdsPower không bị tắt)!")
+        return False
+    except Exception:
+        return False
 
 
 class AdsPowerManualPoster:
@@ -372,13 +543,29 @@ class AdsPowerManualPoster:
         except Exception:
             return False
 
-    def _upload_file_cdp(self, page: Page, selector: str, file_path: str):
-        """Upload file trực tiếp qua CDP DOM.setFileInputFiles (không giới hạn 50MB)."""
-        abs_path = os.path.abspath(file_path)
-        if not os.path.exists(abs_path):
-            raise FileNotFoundError(f"Không tìm thấy file video: {abs_path}")
+    def _upload_file_cdp(self, page: Page, selector: str, file_path):
+        """Upload 1 hoặc nhiều file trực tiếp qua CDP DOM.setFileInputFiles (không giới hạn 50MB)."""
+        if isinstance(file_path, (list, tuple)):
+            abs_paths = [os.path.abspath(p) for p in file_path if p and os.path.exists(p)]
+        else:
+            abs_paths = [os.path.abspath(file_path)] if file_path and os.path.exists(file_path) else []
+        if not abs_paths:
+            raise FileNotFoundError(f"Không tìm thấy file để upload: {file_path}")
 
         cdp = page.context.new_cdp_session(page)
+        # Bật Focus Emulation & Active Lifecycle để Chromium TUYỆT ĐỐI không đóng băng tab ngầm sau khi nạp video!
+        try:
+            cdp.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        except Exception:
+            pass
+        try:
+            cdp.send("Page.setWebLifecycleState", {"state": "active"})
+        except Exception:
+            pass
+        try:
+            page.bring_to_front()
+        except Exception:
+            pass
         doc = cdp.send("DOM.getDocument")
         root_id = doc["root"]["nodeId"]
 
@@ -399,7 +586,44 @@ class AdsPowerManualPoster:
         if not node_id:
             raise RuntimeError(f"Không tìm thấy phần tử {selector} để upload file!")
 
-        cdp.send("DOM.setFileInputFiles", {"files": [abs_path], "nodeId": node_id})
+        cdp.send("DOM.setFileInputFiles", {"files": abs_paths, "nodeId": node_id})
+
+    def _human_type(self, page: Page, text: str, shift_enter_newlines: bool = False):
+        """Gõ văn bản từng ký tự với nhịp độ tự nhiên giống người thật (hỗ trợ 100% tiếng Việt có dấu & emoji)."""
+        import random as _rnd
+        raw = str(text or "")
+        if not raw:
+            return
+        lines = raw.splitlines()
+        for li, line_str in enumerate(lines):
+            i = 0
+            n = len(line_str)
+            while i < n:
+                # Nếu gặp link URL (http/https), gõ nhanh hơn nhẹ như dán/gõ quen tay nhưng vẫn tự nhiên
+                if line_str[i:i+4].lower() == "http":
+                    m_url = re.match(r"https?://\S+", line_str[i:])
+                    if m_url:
+                        u_tok = m_url.group(0)
+                        for ch in u_tok:
+                            page.keyboard.insert_text(ch)
+                            time.sleep(_rnd.uniform(0.012, 0.028))
+                        i += len(u_tok)
+                        continue
+                ch = line_str[i]
+                page.keyboard.insert_text(ch)
+                if ch in ".!?,;:":
+                    time.sleep(_rnd.uniform(0.075, 0.16))
+                elif ch == " ":
+                    time.sleep(_rnd.uniform(0.035, 0.085))
+                else:
+                    time.sleep(_rnd.uniform(0.024, 0.062))
+                i += 1
+            if li < len(lines) - 1:
+                if shift_enter_newlines:
+                    page.keyboard.press("Shift+Enter")
+                else:
+                    page.keyboard.press("Enter")
+                time.sleep(_rnd.uniform(0.09, 0.18))
 
     # =========================================================================
     # 1. YOUTUBE SHORTS
@@ -412,7 +636,8 @@ class AdsPowerManualPoster:
         description: str,
         comments: List[str] = None,
         privacy: str = "public",
-        progress_cb=None
+        progress_cb=None,
+        tags: List[str] = None,
     ):
         """Mở tab YouTube Studio, tải video lên, cấu hình chế độ hiển thị (Public/Unlisted/Private), xuất bản và comment."""
         if progress_cb: progress_cb(10, "🔴 [YouTube] Đang mở tab YouTube Studio...")
@@ -457,24 +682,50 @@ class AdsPowerManualPoster:
         except Exception:
             pass
 
-        # Điền tiêu đề & mô tả (kèm link affiliate trong mô tả để chắc chắn 100% người xem thấy link)
-        if progress_cb: progress_cb(20, "🔴 [YouTube] Đang điền tiêu đề & mô tả chuẩn SEO...")
+        # Điền tiêu đề & mô tả (kèm link affiliate trong mô tả và đầy đủ hashtag/tags như đăng qua API)
+        if progress_cb: progress_cb(20, "🔴 [YouTube] Đang điền tiêu đề, mô tả & hashtag chuẩn SEO...")
         try:
-            yt_title = title if "#shorts" in title.lower() else f"{title} #shorts"
+            yt_title = (title or "").strip()
+            if "#shorts" not in yt_title.lower():
+                yt_title = f"{yt_title} #Shorts".strip()
             yt_title = sanitize_caption_hashtags(yt_title)[:100]
             title_boxes = page.locator('#textbox[contenteditable="true"]').all()
             if title_boxes:
                 title_boxes[0].click(force=True)
-                title_boxes[0].fill(yt_title)
+                time.sleep(0.25)
+                try:
+                    page.keyboard.press("ControlOrMeta+a")
+                    page.keyboard.press("Backspace")
+                except Exception:
+                    pass
+                self._human_type(page, yt_title)
             if len(title_boxes) > 1:
                 title_boxes[1].click(force=True)
+                time.sleep(0.25)
+                try:
+                    page.keyboard.press("ControlOrMeta+a")
+                    page.keyboard.press("Backspace")
+                except Exception:
+                    pass
                 full_desc = (description or "").strip()
                 if comments and "shopee.vn" not in full_desc.lower() and "s.shopee.vn" not in full_desc.lower():
                     full_desc += "\n\n🛒 MUA SẢN PHẨM CHÍNH HÃNG TẠI ĐÂY:\n\n" + "\n\n".join(comments)
+                if tags and len(re.findall(r'#[\w\u0080-\uffff]+', full_desc)) < 3:
+                    existing_low = full_desc.lower()
+                    extra_ht = []
+                    for _tg in tags:
+                        _tg_clean = re.sub(r'[\s\W]+', '', str(_tg or ''), flags=re.UNICODE).strip()
+                        if _tg_clean and f"#{_tg_clean.lower()}" not in existing_low:
+                            extra_ht.append(f"#{_tg_clean}")
+                            existing_low += f" #{_tg_clean.lower()}"
+                        if len(extra_ht) >= 5:
+                            break
+                    if extra_ht:
+                        full_desc += "\n\n" + " ".join(extra_ht)
                 if "#shorts" not in full_desc.lower():
                     full_desc += "\n\n#Shorts"
                 full_desc = sanitize_caption_hashtags(full_desc)
-                title_boxes[1].fill(full_desc)
+                self._human_type(page, full_desc)
         except Exception as e:
             if progress_cb: progress_cb(20, f"ℹ️ [YouTube] Tiêu đề: {e}")
 
@@ -485,6 +736,34 @@ class AdsPowerManualPoster:
             time.sleep(1)
         except Exception:
             pass
+
+        # Mở "Hiện thêm" (Show more) và điền đầy đủ Thẻ (Tags) giống như đăng qua API
+        if tags:
+            try:
+                clean_yt_tags = []
+                seen_yt_t = set()
+                for _tg in tags:
+                    _t = str(_tg or "").replace("#", "").strip()
+                    if _t and _t.lower() not in seen_yt_t:
+                        seen_yt_t.add(_t.lower())
+                        clean_yt_tags.append(_t)
+                if clean_yt_tags:
+                    show_more = page.locator('#toggle-button, ytcp-button#toggle-button').first
+                    if show_more.count() > 0:
+                        show_more.scroll_into_view_if_needed(timeout=3000)
+                        show_more.click(force=True, timeout=3000)
+                        time.sleep(1.0)
+                    tags_inp = page.locator('ytcp-form-input-container#tags-container input#text-input, #tags-container input, input[aria-label*="Thẻ" i], input[aria-label*="Tags" i]').first
+                    if tags_inp.count() > 0:
+                        tags_inp.scroll_into_view_if_needed(timeout=3000)
+                        tags_inp.click(force=True, timeout=3000)
+                        tags_str = ", ".join(clean_yt_tags[:15])
+                        tags_inp.fill(tags_str)
+                        tags_inp.press("Enter")
+                        time.sleep(0.8)
+                        if progress_cb: progress_cb(21, f"🏷️ [YouTube] Đã điền {len(clean_yt_tags[:15])} thẻ Tags: {tags_str[:60]}...")
+            except Exception as e_tags:
+                if progress_cb: progress_cb(21, f"ℹ️ [YouTube] Tags: {e_tags}")
 
         # Bấm Next 3 lần đến bước Chế độ hiển thị
         for _ in range(3):
@@ -530,9 +809,69 @@ class AdsPowerManualPoster:
                 time.sleep(1.5)
             if progress_cb: progress_cb(26, "🚀 [YouTube] Đang bấm nút 'Xuất bản/Lưu' video Shorts...")
             done_btn.click(force=True)
-            time.sleep(5)
+            # Xử lý popup "Chúng tôi vẫn đang kiểm tra nội dung của bạn" -> tự động bấm "Vẫn xuất bản" / "Publish anyway"
+            publish_anyway_clicked = False
+            for _pa_i in range(10):
+                time.sleep(1.0)
+                try:
+                    pa_loc = page.locator(
+                        'ytcp-button:has-text("Vẫn xuất bản"), '
+                        'button:has-text("Vẫn xuất bản"), '
+                        '[role="button"]:has-text("Vẫn xuất bản"), '
+                        'ytcp-button:has-text("Publish anyway"), '
+                        'button:has-text("Publish anyway"), '
+                        '[role="button"]:has-text("Publish anyway")'
+                    ).first
+                    if pa_loc.count() > 0 and pa_loc.is_visible():
+                        pa_loc.click(force=True, timeout=3000)
+                        publish_anyway_clicked = True
+                        if progress_cb: progress_cb(27, "✅ [YouTube] Đã bấm 'Vẫn xuất bản' trên popup kiểm tra nội dung!")
+                        time.sleep(3.5)
+                        break
+                except Exception:
+                    pass
+                try:
+                    js_pa = page.evaluate("""() => {
+                        const els = Array.from(document.querySelectorAll('ytcp-button, button, [role="button"]'));
+                        for (const el of els) {
+                            const r = el.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) continue;
+                            const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                            if (t === 'vẫn xuất bản' || t === 'publish anyway') {
+                                el.click();
+                                return true;
+                            }
+                        }
+                        return false;
+                    }""")
+                    if js_pa:
+                        publish_anyway_clicked = True
+                        if progress_cb: progress_cb(27, "✅ [YouTube] Đã bấm 'Vẫn xuất bản' (JS) trên popup kiểm tra nội dung!")
+                        time.sleep(3.5)
+                        break
+                except Exception:
+                    pass
+                # Nếu popup xác nhận chia sẻ video đã mở rồi thì không cần chờ thêm popup kiểm tra nữa
+                try:
+                    if page.locator('ytcp-video-share-dialog').first.is_visible():
+                        break
+                except Exception:
+                    pass
+            if not publish_anyway_clicked:
+                time.sleep(1.5)
         else:
             raise RuntimeError("Không tìm thấy nút Xuất bản/Lưu (#done-button) trên YouTube Studio!")
+
+        # Lấy lại URL video từ popup xác nhận sau khi Xuất bản nếu bước trước chưa lấy được
+        if not video_url:
+            try:
+                for l in page.locator('ytcp-video-share-dialog a[href*="youtu.be"], ytcp-video-share-dialog a[href*="youtube.com/shorts"], a[href*="youtu.be/"], a[href*="youtube.com/shorts/"]').all():
+                    href = l.get_attribute("href")
+                    if href and ("youtu.be/" in href or "/shorts/" in href):
+                        video_url = href
+                        break
+            except Exception:
+                pass
 
         # Đóng popup nếu có
         close_btn = page.locator('#close-button').first
@@ -540,10 +879,129 @@ class AdsPowerManualPoster:
             close_btn.click(force=True)
             time.sleep(2)
 
+        # Tự động vào video vừa đăng để comment hướng dẫn xem link ở phần mô tả (gõ chữ từ từ giống người thật)
+        yt_guide_cmt = "📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"
+        if video_url:
+            m_vid = re.search(r"(?:youtu\.be/|youtube\.com/shorts/|v=)([A-Za-z0-9_-]{8,15})", str(video_url))
+            yt_vid_id = m_vid.group(1) if m_vid else ""
+            if yt_vid_id:
+                watch_url = f"https://www.youtube.com/watch?v={yt_vid_id}"
+                if progress_cb: progress_cb(28, f"💬 [YouTube] Đang mở video vừa đăng ({watch_url}) để bình luận hướng dẫn...")
+                try:
+                    # Đợi ngắn để YouTube xử lý xong trang xem video rồi mở trang watch
+                    time.sleep(6)
+                    commented_ok = False
+                    for _yt_try in range(4):
+                        page.goto(watch_url, wait_until="domcontentloaded", timeout=35000)
+                        time.sleep(4)
+                        # Cuộn xuống khu vực bình luận để YouTube lazy-load #comments
+                        for _sc in range(4):
+                            page.evaluate("window.scrollBy(0, 420)")
+                            time.sleep(1.2)
+                            if page.locator("#simplebox-placeholder, #placeholder-area").count() > 0:
+                                break
+                        placeholder = page.locator("#simplebox-placeholder, #placeholder-area").first
+                        if placeholder.count() > 0 and placeholder.is_visible():
+                            placeholder.scroll_into_view_if_needed()
+                            placeholder.click(force=True)
+                            time.sleep(0.8)
+                            cmt_ed = page.locator('#contenteditable-root[contenteditable="true"]').first
+                            if cmt_ed.count() > 0 and cmt_ed.is_visible():
+                                cmt_ed.click(force=True)
+                                time.sleep(0.3)
+                                self._human_type(page, yt_guide_cmt)
+                                time.sleep(0.8)
+                                sub_btn = page.locator('#submit-button button, ytd-button-renderer#submit-button').first
+                                if sub_btn.count() > 0 and sub_btn.is_visible():
+                                    sub_btn.click(force=True)
+                                    time.sleep(3.5)
+                                    commented_ok = True
+                                    if progress_cb: progress_cb(29, f"✅ 💬 [YouTube] Đã bình luận vào video vừa đăng: '{yt_guide_cmt}'")
+                                    break
+                        time.sleep(5)
+                    if not commented_ok:
+                        if progress_cb: progress_cb(29, f"⚠️ [YouTube] Video đã đăng ({video_url}) nhưng chưa thấy khung bình luận sẵn sàng sau 4 lần thử.")
+                except Exception as _e_yt_cmt:
+                    if progress_cb: progress_cb(29, f"⚠️ [YouTube] Lỗi khi bình luận vào video vừa đăng: {_e_yt_cmt}")
+
         if progress_cb: progress_cb(30, f"✅ [YouTube] Đã hoàn tất đăng YouTube Shorts! Link: {video_url or 'YouTube Studio'}")
+        return {"success": True, "url": video_url or ""}
+
+    def process_facebook_photo_post(
+        self,
+        context: BrowserContext,
+        image_paths: List[str],
+        caption: str,
+        comments: List[str] = None,
+        progress_cb=None
+    ):
+        """Đăng bài viết đa ảnh lên Facebook Feed qua AdsPower (giữ nguyên tab sau khi đăng)."""
+        if progress_cb: progress_cb(35, f"🟢 [Facebook Photo] Đang mở Facebook Feed để đăng {len(image_paths)} ảnh...")
+        page = context.new_page()
+        page.on("dialog", lambda d: d.accept())
+        page.goto("https://www.facebook.com/", wait_until="domcontentloaded", timeout=45000)
+        time.sleep(4)
+
+        # Mở khung tạo bài viết ảnh
+        opened = page.evaluate('''() => {
+            const btns = Array.from(document.querySelectorAll('[role="button"], button, span'));
+            const photoBtn = btns.find(b => {
+                const t = (b.innerText || '').trim().toLowerCase();
+                return t === 'ảnh/video' || t === 'photo/video' || t.includes('bạn đang nghĩ gì') || t.includes("what's on your mind");
+            });
+            if (photoBtn) { photoBtn.click(); return true; }
+            return false;
+        }''')
+        time.sleep(3)
+
+        # Nạp toàn bộ danh sách ảnh qua CDP
+        fb_file_sel = 'div[role="dialog"] input[type="file"][accept*="image"], div[role="dialog"] input[type="file"], input[type="file"][accept*="image"]'
+        page.wait_for_selector(fb_file_sel, state="attached", timeout=25000)
+        self._upload_file_cdp(page, fb_file_sel, image_paths)
+        if progress_cb: progress_cb(48, f"🟢 [Facebook Photo] Đã nạp {len(image_paths)} ảnh, đang điền caption...")
+        time.sleep(3.5)
+
+        full_fb_caption = (caption or "").strip()
+        full_fb_caption = re.sub(r"https?://(?:s\.)?shopee\.vn/\S+", "", full_fb_caption, flags=re.IGNORECASE).strip()
+        full_fb_caption = strip_comment_cta_phrases(full_fb_caption)
+        full_fb_caption = sanitize_caption_hashtags(full_fb_caption)
+
+        for sel in [
+            'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
+            'div[aria-label*="bạn đang nghĩ gì"][contenteditable="true"]',
+            'div[aria-label*="What\'s on your mind"][contenteditable="true"]',
+            'div[role="textbox"][contenteditable="true"]',
+        ]:
+            box = page.locator(sel).first
+            if box.is_visible():
+                try:
+                    box.click(force=True)
+                    time.sleep(0.3)
+                    self._human_type(page, full_fb_caption)
+                    break
+                except Exception:
+                    pass
+        time.sleep(2)
+
+        # Bấm nút Đăng / Post
+        clicked_post = page.evaluate('''() => {
+            const dlg = document.querySelector('div[role="dialog"]') || document;
+            const btns = Array.from(dlg.querySelectorAll('div[role="button"], button'));
+            const postBtn = btns.find(b => {
+                const t = (b.innerText || '').trim().toLowerCase();
+                const ar = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+                return (t === 'đăng' || t === 'post' || ar === 'đăng' || ar === 'post') && b.getAttribute('aria-disabled') !== 'true';
+            });
+            if (postBtn) { postBtn.click(); return true; }
+            return false;
+        }''')
+        if not clicked_post:
+            raise RuntimeError("Không bấm được nút 'Đăng' trên Facebook Feed (đã giữ nguyên tab để kiểm tra).")
+        time.sleep(6)
+        if progress_cb: progress_cb(58, f"✅ [Facebook Photo] Đã đăng bài {len(image_paths)} ảnh lên Facebook!")
 
     # =========================================================================
-    # 2. FACEBOOK REELS
+    # 2. FACEBOOK REELS / PHOTO POST
     # =========================================================================
     def process_facebook(
         self,
@@ -552,9 +1010,15 @@ class AdsPowerManualPoster:
         caption: str,
         comments: List[str] = None,
         privacy: str = "public",
-        progress_cb=None
+        progress_cb=None,
+        media_paths: Optional[List[str]] = None,
+        title: str = "",
+        tags: List[str] = None,
     ):
-        """Mở tab Facebook Reels, tải video lên, điền caption, đăng và chèn link affiliate."""
+        """Mở tab Facebook Reels (nếu là video) hoặc Facebook Feed (nếu là bộ ảnh)."""
+        all_files = [p for p in (media_paths or []) if p and os.path.exists(p)] or ([video_path] if video_path else [])
+        if all_files and all(os.path.splitext(p)[1].lower() in (".jpg", ".jpeg", ".png", ".webp") for p in all_files):
+            return self.process_facebook_photo_post(context, all_files, caption, comments=comments, progress_cb=progress_cb)
         if progress_cb: progress_cb(35, "🟢 [Facebook] Đang mở giao diện Facebook Reels...")
         page = None
         for p in context.pages:
@@ -573,6 +1037,51 @@ class AdsPowerManualPoster:
             page.goto("https://www.facebook.com/reels/create/?surface=ADDL_PROFILE_PLUS", wait_until="domcontentloaded", timeout=45000)
             time.sleep(3)
 
+        # LỚP 1: Gắn Network listener NGAY TRƯỚC KHI UPLOAD VIDEO để bắt video_id từ rupload.facebook.com & GraphQL của Meta!
+        captured_upload_video_ids: List[str] = []
+        captured_publish_reel_ids: List[str] = []
+        _fb_publish_phase = {"started": False}
+        _reel_id_patterns = (
+            re.compile(r'"(?:video_id|reel_id)"\s*:\s*"?(\d{10,20})"?'),
+            re.compile(r'\\/reel\\/(\d{10,20})'),
+            re.compile(r'"short_form_video_context"[^\}]{0,300}"video"\s*:\s*\{[^\}]{0,120}"id"\s*:\s*"(\d{10,20})"'),
+            re.compile(r'"media"\s*:\s*\{[^\}]{0,120}"id"\s*:\s*"(\d{10,20})"'),
+            re.compile(r'"story_fbid"\s*:\s*"?(\d{10,20})"?'),
+        )
+
+        def _on_fb_network_response(resp):
+            try:
+                u_low = (resp.url or "").lower()
+                if "facebook.com" not in u_low:
+                    return
+                is_upload_ep = ("rupload.facebook.com" in u_low) or ("upload.facebook.com" in u_low)
+                is_gql_ep = any(h in u_low for h in ("graphql", "reel", "video", "composer", "publish"))
+                if not (is_upload_ep or is_gql_ep):
+                    return
+                if resp.request.method != "POST":
+                    return
+                txt = resp.text()
+                if not txt or len(txt) > 1_500_000:
+                    return
+                txt_low = txt.lower()
+                # Khi đang upload video: bắt thẳng video_id từ rupload / GraphQL
+                if is_upload_ep or "video_id" in txt_low or "reel_id" in txt_low or "short_form" in txt_low or "story_fbid" in txt_low:
+                    for pat in _reel_id_patterns:
+                        for m_id in pat.findall(txt):
+                            rid = str(m_id).strip()
+                            if not rid:
+                                continue
+                            if _fb_publish_phase["started"]:
+                                if rid not in captured_publish_reel_ids:
+                                    captured_publish_reel_ids.append(rid)
+                            else:
+                                if rid not in captured_upload_video_ids:
+                                    captured_upload_video_ids.append(rid)
+            except Exception:
+                pass
+
+        page.on("response", _on_fb_network_response)
+
         # 1. Upload video qua CDP (chờ input file xuất hiện trên trang)
         if progress_cb: progress_cb(42, "🟢 [Facebook] Đang tải file video lên Reels...")
         try:
@@ -580,17 +1089,415 @@ class AdsPowerManualPoster:
             self._upload_file_cdp(page, 'input[type="file"]', video_path)
             time.sleep(4)
         except Exception as e:
+            try:
+                page.remove_listener("response", _on_fb_network_response)
+            except Exception:
+                pass
             raise RuntimeError(f"Không thể đưa file video vào khung Facebook Reels: {e}")
 
-        # Tự động chèn link Shopee affiliate vào caption để người xem bấm trực tiếp
-        full_fb_caption = (caption or "").strip()
-        if comments and "shopee.vn" not in full_fb_caption.lower() and "s.shopee.vn" not in full_fb_caption.lower():
-            cmt_txt = comments[0] if isinstance(comments, list) else str(comments)
-            full_fb_caption = f"{full_fb_caption}\n\n🛒 Mua sản phẩm chính hãng tại link Shopee:\n{cmt_txt}"
+        # QUAN TRỌNG: Trên Facebook Reels phải hiển thị TIÊU ĐỀ VIDEO + HASHTAG (giống hệt Facebook Reels API),
+        # KHÔNG dùng đoạn Caption/Mô tả dài dòng và TUYỆT ĐỐI KHÔNG chứa link Shopee hay câu CTA bình luận!
+        clean_title_fb = re.sub(r"https?://(?:s\.)?shopee\.vn/\S+", "", str(title or ""), flags=re.IGNORECASE).strip()
+        clean_title_fb = strip_comment_cta_phrases(clean_title_fb)
+        clean_title_fb = re.sub(r"#[\w\u0080-\uffff]+", "", clean_title_fb).strip()
+        if not clean_title_fb and caption:
+            c_first = strip_comment_cta_phrases(str(caption or "")).strip().split("\n")[0].strip()
+            clean_title_fb = re.sub(r"#[\w\u0080-\uffff]+", "", c_first).strip()
+
+        # Gom hashtag chuẩn từ caption + title (fallback từ tags nếu chưa có hashtag)
+        raw_tags_found = re.findall(r"#[\w\u0080-\uffff]+", f"{caption or ''} {title or ''}")
+        clean_tag_list: List[str] = []
+        seen_t = set()
+        for rt in raw_tags_found:
+            ct = to_clean_hashtag(rt, keep_case=False)
+            if ct and ct != "shopeehaul" and ct not in seen_t:
+                seen_t.add(ct)
+                clean_tag_list.append(f"#{ct}")
+        if not clean_tag_list and tags:
+            for tg in (tags if isinstance(tags, list) else []):
+                ct = to_clean_hashtag(str(tg), keep_case=False)
+                if ct and ct != "shopeehaul" and ct not in seen_t:
+                    seen_t.add(ct)
+                    clean_tag_list.append(f"#{ct}")
+                if len(clean_tag_list) >= 6:
+                    break
+        hashtag_str_fb = " ".join(clean_tag_list[:6])
+        full_fb_caption = f"{clean_title_fb}\n\n{hashtag_str_fb}".strip() if (clean_title_fb and hashtag_str_fb) else (clean_title_fb or hashtag_str_fb)
+        full_fb_caption = re.sub(r"https?://(?:s\.)?shopee\.vn/\S+", "", full_fb_caption, flags=re.IGNORECASE).strip()
+        full_fb_caption = strip_comment_cta_phrases(full_fb_caption)
         full_fb_caption = sanitize_caption_hashtags(full_fb_caption)
 
-        # Helper điền Caption hỗ trợ song ngữ Việt - Anh
+        # Helper trích xuất link affiliate Shopee ĐẦU TIÊN và TÊN SẢN PHẨM THẬT (ưu tiên từ CSV, tuyệt đối không lấy câu CTA 'Link sản phẩm ở đây nhé')
+        def _resolve_first_fb_affiliate_product():
+            first_u = ""
+            first_name = ""
+            url_pat = re.compile(r"https?://(?:s\.shopee\.vn|shopee\.vn|shope\.ee)/[^\s'\"<>]+", re.IGNORECASE)
+            generic_cta_markers = (
+                "link sản phẩm", "link san pham", "link mua", "link săn", "link san",
+                "mua tại đây", "mua tai day", "mua chính hãng", "săn deal", "san deal",
+                "mã giảm giá", "ma giam gia", "ở đây nhé", "o day nhe", "ở đây nha",
+                "nhận voucher", "link shopee", "link affiliate", "xem ngay", "đặt mua",
+            )
+
+            def _is_valid_prod_name(cand: str) -> bool:
+                c = str(cand or "").strip()
+                if len(c) < 4:
+                    return False
+                cl = c.lower()
+                if any(mk in cl for mk in generic_cta_markers):
+                    return False
+                if cl.startswith("http"):
+                    return False
+                return True
+
+            cmt_items = comments if isinstance(comments, list) else ([comments] if comments else [])
+            for raw_c in cmt_items:
+                txt_c = str(raw_c or "")
+                for line in txt_c.splitlines():
+                    m_u = url_pat.search(line)
+                    if m_u:
+                        first_u = m_u.group(0).rstrip(".,;)")
+                        before = line[:m_u.start()].strip()
+                        before = re.sub(r"^[👉🛒🔗📌✨\-\*\d\.\)\s]+", "", before).strip().rstrip(":-–—").strip()
+                        if _is_valid_prod_name(before):
+                            first_name = before[:100]
+                        break
+                if first_u:
+                    break
+
+            # Luôn tra cứu CSV trong thư mục video để lấy TÊN SẢN PHẨM THẬT (kể cả khi đã có first_u từ comment)
+            if video_path and os.path.exists(video_path):
+                v_dir = os.path.dirname(os.path.abspath(video_path))
+                try:
+                    import csv as _csv
+                    csv_files = sorted(
+                        [fn for fn in os.listdir(v_dir) if fn.lower().endswith(".csv")],
+                        key=lambda fn: (0 if "batchcustomlinks" in fn.lower() else 1, fn.lower()),
+                    )
+                    fb_cand = ("", "")
+                    any_cand = ("", "")
+                    matched_name_for_first_u = ""
+                    for fn in csv_files:
+                        fp = os.path.join(v_dir, fn)
+                        with open(fp, "r", encoding="utf-8-sig", errors="replace") as cf:
+                            for row in _csv.DictReader(cf):
+                                if not isinstance(row, dict):
+                                    continue
+                                sub1 = str(row.get("Sub_id1") or row.get("sub_id1") or "").strip().lower()
+                                link_raw = str(
+                                    row.get("Liên kết chuyển đổi")
+                                    or row.get("Lien ket chuyen doi")
+                                    or row.get("short_link")
+                                    or row.get("Liên kết gốc")
+                                    or ""
+                                ).strip()
+                                m_u = url_pat.search(link_raw)
+                                if not m_u:
+                                    continue
+                                u_found = m_u.group(0).rstrip(".,;)")
+                                pname = str(row.get("Tên sản phẩm") or row.get("Ten san pham") or row.get("Item Name") or "").strip()[:100]
+                                if first_u and u_found.rstrip("/") == first_u.rstrip("/") and _is_valid_prod_name(pname):
+                                    matched_name_for_first_u = pname
+                                if sub1 in ("facebook", "fb") and not fb_cand[0]:
+                                    fb_cand = (u_found, pname)
+                                if not any_cand[0]:
+                                    any_cand = (u_found, pname)
+                        if matched_name_for_first_u or (not first_u and fb_cand[0]):
+                            break
+                    if not first_u:
+                        first_u, csv_pname = fb_cand if fb_cand[0] else any_cand
+                        if _is_valid_prod_name(csv_pname):
+                            first_name = csv_pname
+                    elif matched_name_for_first_u:
+                        first_name = matched_name_for_first_u
+                    elif not first_name:
+                        fallback_csv_name = fb_cand[1] if fb_cand[1] else any_cand[1]
+                        if _is_valid_prod_name(fallback_csv_name):
+                            first_name = fallback_csv_name
+                except Exception:
+                    pass
+            return first_u, first_name
+
+        def _attach_fb_affiliate_product(aff_url: str, prod_name: str = "") -> bool:
+            """Bấm 'Thêm sản phẩm' -> điền link affiliate đầu tiên -> chờ nút 'Lưu' sáng xanh -> bấm 'Lưu'."""
+            if not aff_url:
+                return False
+            try:
+                already_done = page.evaluate("""() => {
+                    const txt = document.body.innerText || '';
+                    return txt.includes('Đã thêm sản phẩm liên kết tiếp thị') || txt.includes('Affiliate product added');
+                }""")
+                if already_done:
+                    return True
+
+                clicked_add = page.evaluate("""() => {
+                    const all = Array.from(document.querySelectorAll('span, div'));
+                    for (const el of all) {
+                        const t = (el.textContent || '').trim();
+                        if (t === 'Thêm sản phẩm' || t === 'Add product' || t === 'Add products') {
+                            const btn = el.closest('[role="button"], button, a') || el.parentElement;
+                            if (btn) {
+                                btn.scrollIntoView({ block: 'center' });
+                                btn.click();
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }""")
+                if not clicked_add:
+                    if progress_cb: progress_cb(51, "ℹ️ [Facebook] Không thấy mục 'Thêm sản phẩm' trên trang này, tiếp tục đăng Reels...")
+                    return False
+
+                if progress_cb: progress_cb(51, f"🛍️ [Facebook] Đang mở 'Thêm sản phẩm' & gắn link affiliate đầu tiên: {aff_url}")
+                time.sleep(2.2)
+
+                # Nếu có bước trung gian (chọn 'Liên kết tiếp thị' trước khi hiện ô URL) thì bấm vào
+                has_text_inp = page.evaluate("""() => {
+                    return Array.from(document.querySelectorAll('input')).some(i => {
+                        const r = i.getBoundingClientRect();
+                        const tp = (i.type || '').toLowerCase();
+                        return r.width > 120 && r.height > 20 && !['file', 'hidden', 'checkbox', 'radio'].includes(tp);
+                    });
+                }""")
+                if not has_text_inp:
+                    page.evaluate("""() => {
+                        const els = Array.from(document.querySelectorAll('[role="button"], button, span, div'));
+                        for (const el of els) {
+                            const t = (el.textContent || '').trim().toLowerCase();
+                            if (t === 'liên kết tiếp thị' || t === 'thêm liên kết sản phẩm' || t === 'thêm liên kết' || t.includes('affiliate')) {
+                                const btn = el.closest('[role="button"], button') || el;
+                                if (btn && btn.getBoundingClientRect().width > 0) { btn.click(); return true; }
+                            }
+                        }
+                        return false;
+                    }""")
+                    time.sleep(2.0)
+
+                # Focus đúng ô URL (KHÔNG chuyển focus sang nameInp trước khi gõ phím thật!)
+                focused_url_inp = page.evaluate("""() => {
+                    const inps = Array.from(document.querySelectorAll('input')).filter(i => {
+                        const r = i.getBoundingClientRect();
+                        const tp = (i.type || '').toLowerCase();
+                        return r.width > 100 && r.height > 18 && !['file', 'hidden', 'checkbox', 'radio'].includes(tp);
+                    });
+                    if (inps.length === 0) return false;
+                    const urlInp = inps.find(i => ((i.closest('label')?.innerText || i.parentElement?.innerText || '')).toUpperCase().includes('URL')) || inps[0];
+                    urlInp.scrollIntoView({ block: 'center' });
+                    urlInp.focus();
+                    urlInp.click();
+                    return true;
+                }""")
+                if not focused_url_inp:
+                    if progress_cb: progress_cb(52, "⚠️ [Facebook] Không tìm thấy ô nhập URL trong popup Thêm sản phẩm.")
+                    return False
+
+                # Gõ URL bằng bàn phím thật + React setter + Tab để Facebook gọi API kiểm tra link Shopee 100%
+                try:
+                    time.sleep(0.2)
+                    page.keyboard.press("ControlOrMeta+a")
+                    page.keyboard.press("Backspace")
+                    time.sleep(0.1)
+                    page.keyboard.insert_text(aff_url)
+                    time.sleep(0.15)
+                    page.evaluate("""(affUrl) => {
+                        const inps = Array.from(document.querySelectorAll('input')).filter(i => {
+                            const r = i.getBoundingClientRect();
+                            const tp = (i.type || '').toLowerCase();
+                            return r.width > 100 && r.height > 18 && !['file', 'hidden', 'checkbox', 'radio'].includes(tp);
+                        });
+                        if (inps.length > 0) {
+                            const urlInp = inps.find(i => ((i.closest('label')?.innerText || i.parentElement?.innerText || '')).toUpperCase().includes('URL')) || inps[0];
+                            if ((urlInp.value || '').trim() !== affUrl) {
+                                const ns = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                                ns.call(urlInp, affUrl);
+                            }
+                            urlInp.dispatchEvent(new InputEvent('input', { bubbles: true, data: affUrl, inputType: 'insertText' }));
+                            urlInp.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    }""", aff_url)
+                    page.keyboard.press("Tab")
+                except Exception:
+                    pass
+
+                # Chờ Facebook xác thực link Shopee (tích xanh + thẻ xem trước) và bật nút 'Lưu' xanh trong popup
+                # LƯU Ý: KHÔNG giới hạn r.left > 250 vì khi xếp nhiều cửa sổ AdsPower cạnh nhau trên Windows, modal có r.left < 250!
+                # BẮT BUỘC dùng click chuột thật (page.mouse.click) + xác nhận popup thực sự đóng rồi mới báo thành công!
+                def _is_aff_popup_open():
+                    try:
+                        return bool(page.evaluate("""() => {
+                            const bt = document.body.innerText || '';
+                            return bt.includes('Thêm sản phẩm liên kết tiếp thị')
+                                || bt.includes('Thêm liên kết sản phẩm')
+                                || bt.includes('Add affiliate product')
+                                || bt.includes('Add product link');
+                        }"""))
+                    except Exception:
+                        return False
+
+                save_clicked = False
+                click_attempt = 0
+                for wait_i in range(22):
+                    time.sleep(1.0)
+                    if not _is_aff_popup_open():
+                        if click_attempt > 0:
+                            save_clicked = True
+                        break
+
+                    if wait_i == 4 and prod_name:
+                        page.evaluate("""(pName) => {
+                            const inps = Array.from(document.querySelectorAll('input')).filter(i => {
+                                const r = i.getBoundingClientRect();
+                                const tp = (i.type || '').toLowerCase();
+                                return r.width > 100 && r.height > 18 && !['file', 'hidden', 'checkbox', 'radio'].includes(tp);
+                            });
+                            if (inps.length >= 2 && !(inps[1].value || '').trim()) {
+                                const ns = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                                inps[1].focus();
+                                ns.call(inps[1], pName);
+                                inps[1].dispatchEvent(new InputEvent('input', { bubbles: true, data: pName, inputType: 'insertText' }));
+                                inps[1].dispatchEvent(new Event('change', { bubbles: true }));
+                            }
+                        }""", prod_name[:100])
+
+                    # Tìm nút 'Lưu' đang bật xanh trong popup (scroll vào giữa màn hình trước khi lấy tọa độ!)
+                    btn_info = page.evaluate("""() => {
+                        const dlgs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(d => {
+                            const dt = d.innerText || '';
+                            return dt.includes('Thêm sản phẩm liên kết tiếp thị') || dt.includes('Thêm liên kết sản phẩm') || dt.includes('Tên liên kết') || dt.includes('Add affiliate product') || dt.includes('Add product link');
+                        });
+                        const scopes = dlgs.length > 0 ? [dlgs[dlgs.length - 1], document] : [document];
+                        for (const scope of scopes) {
+                            const saveBtns = Array.from(scope.querySelectorAll('[role="button"], button')).filter(b => {
+                                const r = b.getBoundingClientRect();
+                                if (r.width < 80 || r.height < 22) return false;
+                                const t = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+                                const ar = (b.getAttribute('aria-label') || '').trim().toLowerCase();
+                                if (!(t === 'lưu' || t === 'save' || ar === 'lưu' || ar === 'save')) return false;
+                                if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+                                // Tránh nút 'Lưu' ở trạng thái disabled (nền xám hoặc cursor not-allowed)
+                                const cs = window.getComputedStyle(b);
+                                if (cs.pointerEvents === 'none' || cs.cursor === 'not-allowed') return false;
+                                return true;
+                            });
+                            if (saveBtns.length > 0) {
+                                // Ưu tiên nút có nền xanh Facebook (b > r + 30) & chiều rộng lớn nhất (thanh nút Lưu ngang dài ở đáy popup)
+                                const scoreBtn = (el) => {
+                                    const r = el.getBoundingClientRect();
+                                    let blueBonus = 0;
+                                    try {
+                                        const bg = window.getComputedStyle(el).backgroundColor || '';
+                                        const m = bg.match(/rgb\\((\\d+),\\s*(\\d+),\\s*(\\d+)/);
+                                        if (m && parseInt(m[3], 10) > parseInt(m[1], 10) + 40) blueBonus = 10000;
+                                    } catch (e) {}
+                                    return blueBonus + r.width;
+                                };
+                                saveBtns.sort((a, b) => scoreBtn(b) - scoreBtn(a));
+                                const target = saveBtns[0];
+                                target.scrollIntoView({ block: 'center', behavior: 'instant' });
+                                const r = target.getBoundingClientRect();
+                                return {
+                                    found: true,
+                                    x: Math.round(r.left + r.width / 2),
+                                    y: Math.round(r.top + r.height / 2),
+                                    w: Math.round(r.width),
+                                    h: Math.round(r.height),
+                                };
+                            }
+                        }
+                        return { found: false };
+                    }""")
+
+                    if btn_info and btn_info.get("found"):
+                        click_attempt += 1
+                        cx, cy = btn_info["x"], btn_info["y"]
+                        if click_attempt % 3 == 1:
+                            # Cách 1 (Ưu tiên): Click chuột thật bằng Playwright CDP tại đúng tâm nút Lưu
+                            try:
+                                page.mouse.move(cx, cy)
+                                time.sleep(0.1)
+                                page.mouse.click(cx, cy)
+                            except Exception:
+                                pass
+                        elif click_attempt % 3 == 2:
+                            # Cách 2: Playwright Locator click(force=True)
+                            try:
+                                loc = page.locator('div[role="dialog"] [role="button"]:has-text("Lưu"), div[role="dialog"] button:has-text("Lưu"), div[role="dialog"] [role="button"]:has-text("Save"), [role="button"][aria-label="Lưu"]')
+                                if loc.count() > 0:
+                                    loc.last.scroll_into_view_if_needed(timeout=1500)
+                                    loc.last.click(force=True, timeout=2500)
+                                else:
+                                    page.mouse.click(cx, cy)
+                            except Exception:
+                                try:
+                                    page.mouse.click(cx, cy)
+                                except Exception:
+                                    pass
+                        else:
+                            # Cách 3: Dispatch đầy đủ PointerEvent + MouseEvent + click trên element tại tọa độ (cx, cy)
+                            try:
+                                page.evaluate("""([x, y]) => {
+                                    const el = document.elementFromPoint(x, y);
+                                    if (!el) return false;
+                                    const btn = el.closest('[role="button"], button') || el;
+                                    for (const target of [el, btn]) {
+                                        for (const evt of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+                                            target.dispatchEvent(new MouseEvent(evt, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+                                        }
+                                    }
+                                    try { btn.click(); } catch (e) {}
+                                    return true;
+                                }""", [cx, cy])
+                            except Exception:
+                                pass
+
+                        # Chờ 1.2s và kiểm tra xem popup đã thực sự đóng chưa
+                        time.sleep(1.2)
+                        if not _is_aff_popup_open():
+                            save_clicked = True
+                            break
+
+                if save_clicked:
+                    time.sleep(1.5)
+                    if progress_cb: progress_cb(53, f"✅ [Facebook] Đã gắn sản phẩm liên kết tiếp thị vào Thước phim: {aff_url}")
+                    return True
+
+                # QUAN TRỌNG: Nếu link Shopee lỗi không bật nút Lưu -> bấm đúng nút tròn 'Quay lại' (←) ở góc trên-trái của popup Thêm sản phẩm
+                # TUYỆT ĐỐI KHÔNG chạm vào góc trên-phải (nút X Đóng hộp thoại Reel)
+                page.evaluate("""() => {
+                    const backBtn = document.querySelector('[aria-label="Quay lại"], [aria-label="Back"]');
+                    if (backBtn && backBtn.getBoundingClientRect().width > 0) { backBtn.click(); return true; }
+                    const dlgs = Array.from(document.querySelectorAll('div[role="dialog"]')).filter(d => {
+                        const dt = d.innerText || '';
+                        return dt.includes('Thêm sản phẩm liên kết tiếp thị') || dt.includes('Thêm liên kết sản phẩm') || dt.includes('Add affiliate product');
+                    });
+                    const targetDlg = dlgs.length > 0 ? dlgs[dlgs.length - 1] : null;
+                    if (targetDlg) {
+                        const dr = targetDlg.getBoundingClientRect();
+                        const topLeftBtns = Array.from(targetDlg.querySelectorAll('[role="button"], button')).filter(b => {
+                            const r = b.getBoundingClientRect();
+                            return r.width >= 20 && r.width <= 64 && r.height >= 20 && r.height <= 64
+                                && (r.top - dr.top) >= -5 && (r.top - dr.top) <= 85
+                                && r.left < (dr.left + dr.width * 0.35);
+                        });
+                        if (topLeftBtns.length > 0) {
+                            topLeftBtns[0].click();
+                            return true;
+                        }
+                    }
+                    return false;
+                }""")
+                time.sleep(2.0)
+                if progress_cb: progress_cb(53, "⚠️ [Facebook] Link sản phẩm chưa được Facebook xác nhận kịp (18s), đã quay lại màn Cài đặt thước phim...")
+                return False
+            except Exception as _e_prod:
+                if progress_cb: progress_cb(53, f"⚠️ [Facebook] Lỗi khi gắn Thêm sản phẩm: {_e_prod}")
+                return False
+
+        # Helper điền Caption hỗ trợ song ngữ Việt - Anh (kể cả Lexical editor chạy ngầm)
         def try_fill_caption(cap_text):
+            if not cap_text:
+                return False
             for sel in [
                 'div[aria-label*="Mô tả thước phim"][contenteditable="true"]',
                 'div[aria-label*="mô tả"][contenteditable="true"]',
@@ -600,14 +1507,19 @@ class AdsPowerManualPoster:
                 'div[role="textbox"][contenteditable="true"]'
             ]:
                 box = page.locator(sel).first
-                if box.is_visible():
+                if box.count() > 0 and box.is_visible():
                     try:
+                        cur_v = (box.inner_text() or "").strip()
+                        if len(cur_v) >= 5:
+                            return True
                         box.click(force=True)
-                        box.fill(cap_text)
+                        time.sleep(0.3)
+                        self._human_type(page, cap_text)
                         return True
                     except Exception:
                         try:
-                            page.keyboard.insert_text(cap_text)
+                            box.click(force=True)
+                            box.fill(cap_text)
                             return True
                         except Exception:
                             pass
@@ -621,6 +1533,8 @@ class AdsPowerManualPoster:
         publish_btn = None
         for step in range(10):
             time.sleep(2)
+            # Điền caption ở bước Chỉnh sửa trước khi bấm Tiếp (đối với UI Fanpage 2 bước)
+            try_fill_caption(full_fb_caption)
             step_res = page.evaluate("""() => {
                 const pubSet = new Set(['đăng', 'chia sẻ', 'publish', 'post', 'đăng thước phim', 'share']);
                 const nextSet = new Set(['tiếp', 'next']);
@@ -648,29 +1562,313 @@ class AdsPowerManualPoster:
             if step_res and step_res.get("foundPublish"):
                 try_fill_caption(full_fb_caption)
                 time.sleep(1)
-                # Tìm lại nút Đăng bằng Playwright locator để click
-                for b in page.locator('[role="button"], button').all():
+
+                # BƯỚC BẮT BUỘC: Bấm "Thêm sản phẩm" & gắn 1 link affiliate Shopee đầu tiên trước khi bấm Đăng
+                first_aff_url, first_prod_name = _resolve_first_fb_affiliate_product()
+                if first_aff_url:
+                    _attach_fb_affiliate_product(first_aff_url, first_prod_name)
+                    time.sleep(1)
+
+                # Tìm lại nút Đăng bằng Playwright locator sau khi đã đóng popup Thêm sản phẩm (chờ tối đa 6s cho hiệu ứng chuyển cảnh)
+                for _wait_pub in range(6):
+                    for b in page.locator('[role="button"], button').all():
+                        try:
+                            if not b.is_visible() or b.get_attribute("aria-disabled") == "true":
+                                continue
+                            tl = (b.inner_text() or "").strip().lower()
+                            al = (b.get_attribute("aria-label") or "").strip().lower()
+                            if tl in {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"} or al in {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"}:
+                                publish_btn = b
+                                break
+                        except Exception:
+                            pass
+                    if publish_btn:
+                        break
+                    time.sleep(1.0)
+                break
+
+        # Snapshot các Reel ID hiện có của Page TRƯỚC khi bấm Đăng (dùng /me/reels_tab & /me/ để chống tuyệt đối comment nhầm video cũ)
+        cmt_list = [str(c).strip() for c in (comments if isinstance(comments, list) else ([comments] if comments else [])) if str(c).strip()]
+        before_reel_ids = set()
+        if cmt_list:
+            try:
+                _snap_page = context.new_page()
+                for _snap_u in ("https://www.facebook.com/me/reels_tab", "https://www.facebook.com/me/"):
                     try:
-                        if not b.is_visible() or b.get_attribute("aria-disabled") == "true":
-                            continue
-                        tl = (b.inner_text() or "").strip().lower()
-                        al = (b.get_attribute("aria-label") or "").strip().lower()
-                        if tl in {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"} or al in {"đăng", "chia sẻ", "publish", "post", "đăng thước phim", "share"}:
-                            publish_btn = b
+                        _snap_page.goto(_snap_u, wait_until="domcontentloaded", timeout=20000)
+                        time.sleep(2.0)
+                        _ids = _snap_page.evaluate("""() => {
+                            const root = document.querySelector('div[role="main"]') || document;
+                            const out = [];
+                            for (const a of root.querySelectorAll('a[href*="/reel/"]')) {
+                                const m = (a.href || '').match(/\\/reel\\/(\\d+)/);
+                                if (m && !out.includes(m[1])) out.push(m[1]);
+                                if (out.length >= 12) break;
+                            }
+                            return out;
+                        }""")
+                        if isinstance(_ids, list):
+                            before_reel_ids.update(str(x) for x in _ids)
+                    except Exception:
+                        pass
+                try:
+                    _snap_page.close()
+                except Exception:
+                    pass
+                page.bring_to_front()
+            except Exception:
+                pass
+
+        # Bấm nút Đăng & GIỮ NGUYÊN TAB GỐC (không bao giờ page.goto trên tab đang upload để tránh ngắt tiến trình đăng!)
+        publish_confirmed = False
+        if publish_btn and publish_btn.get_attribute("aria-disabled") != "true":
+            _fb_publish_phase["started"] = True
+            if progress_cb: progress_cb(54, "🚀 [Facebook] Đang bấm nút 'Đăng' Thước phim & chờ xác nhận gửi lên Meta...")
+            publish_btn.click()
+            # Chờ tối đa 150s ngay trên tab gốc để xác nhận nút Đăng thực sự đã được gửi đi
+            for _w_net in range(150):
+                time.sleep(1.0)
+                if captured_publish_reel_ids:
+                    publish_confirmed = True
+                    if progress_cb: progress_cb(55, f"🎯 [Facebook Network] Đã xác nhận xuất bản & bắt Reel ID mới: {captured_publish_reel_ids[0]}")
+                    time.sleep(3.0)
+                    break
+                try:
+                    st_chk = page.evaluate("""() => {
+                        const u = window.location.href || '';
+                        const txt = (document.body.innerText || '').toLowerCase();
+                        const stillOnSettings = txt.includes('cài đặt thước phim') || txt.includes('reel settings') || u.includes('/reels/create');
+                        const hasToast = txt.includes('đang đăng thước phim') || txt.includes('đã chia sẻ thước phim')
+                            || txt.includes('thước phim của bạn đang được xử lý') || txt.includes('your reel is being processed')
+                            || txt.includes('reel shared');
+                        const pubBtns = Array.from(document.querySelectorAll('[role="button"], button')).filter(b => {
+                            const r = b.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) return false;
+                            const t = (b.innerText || '').trim().toLowerCase();
+                            return (t === 'đăng' || t === 'publish' || t === 'post' || t === 'chia sẻ') && b.getAttribute('aria-disabled') !== 'true';
+                        });
+                        return { leftCreate: !stillOnSettings, hasToast, hasActivePubBtn: pubBtns.length > 0 };
+                    }""")
+                    if st_chk and (st_chk.get("leftCreate") or st_chk.get("hasToast")):
+                        publish_confirmed = True
+                        time.sleep(4.0)
+                        break
+                    # Nếu sau 5s nút Đăng vẫn còn nguyên chưa ăn click thì bấm nhắc lại bằng JS click thực
+                    if _w_net == 5 and st_chk and st_chk.get("hasActivePubBtn"):
+                        page.evaluate("""() => {
+                            const btns = Array.from(document.querySelectorAll('[role="button"], button')).filter(b => {
+                                const r = b.getBoundingClientRect();
+                                if (r.width <= 0 || r.height <= 0) return false;
+                                const t = (b.innerText || '').trim().toLowerCase();
+                                return (t === 'đăng' || t === 'publish' || t === 'post') && b.getAttribute('aria-disabled') !== 'true';
+                            });
+                            if (btns.length > 0) btns[btns.length - 1].click();
+                        }""")
+                except Exception:
+                    pass
+            try:
+                page.remove_listener("response", _on_fb_network_response)
+            except Exception:
+                pass
+            if not publish_confirmed:
+                raise RuntimeError("Đã bấm nút 'Đăng' nhưng hộp thoại Thước phim Facebook vẫn chưa gửi bài sau 150s (chưa xuất bản thành công)!")
+        else:
+            try:
+                page.remove_listener("response", _on_fb_network_response)
+            except Exception:
+                pass
+            raise RuntimeError("Không tìm thấy nút 'Đăng' (Publish/Post) Thước phim trên Facebook!")
+
+        # Gom ứng viên Reel ID mới bắt được từ Network (ưu tiên Publish ID trước, rồi Upload video_id; loại bỏ ID cũ)
+        captured_reel_ids = [
+            rid for rid in (captured_publish_reel_ids + captured_upload_video_ids)
+            if rid and rid not in before_reel_ids
+        ]
+        if captured_reel_ids and not captured_publish_reel_ids:
+            if progress_cb: progress_cb(55, f"🎯 [Facebook Network] Đã bắt Video/Reel ID từ phiên Upload: {captured_reel_ids[0]} — đang chờ video xuất hiện công khai...")
+
+        def _is_fb_reel_live_on_tab(tab_p) -> bool:
+            try:
+                return bool(tab_p.evaluate("""() => {
+                    const txt = (document.body.innerText || '').toLowerCase();
+                    const unavailable = txt.includes('nội dung này hiện không hiển thị')
+                        || txt.includes("this content isn't available")
+                        || txt.includes('trang này không hiển thị')
+                        || txt.includes('liên kết có thể bị hỏng')
+                        || txt.includes('link may be broken')
+                        || txt.includes('đang xử lý video');
+                    if (unavailable) return false;
+                    return !!document.querySelector('video')
+                        && !!document.querySelector('[aria-label="Bình luận"], [aria-label="Comment"], [aria-label*="Viết bình luận" i], [aria-label*="Write a comment" i], [aria-label*="Bình luận dưới tên" i]');
+                }"""))
+            except Exception:
+                return False
+
+        # Mở TAB RIÊNG (cmt_page) để kiểm tra Reel đã thực sự lên Fanpage & bình luận link affiliate (giữ nguyên tab gốc page!)
+        published_reel_url = ""
+        cmt_page = context.new_page()
+        try:
+            reel_opened = False
+            # Nhánh 1: Kiểm tra trực tiếp https://www.facebook.com/reel/<id>/ kết hợp quét /me/reels_tab & /me/ tối đa ~150s
+            check_urls = ("https://www.facebook.com/me/reels_tab", "https://www.facebook.com/me/")
+            for _poll_i in range(18):
+                # 1A. Thử kiểm tra các ID bắt được từ Network
+                for _cand_rid in list(captured_reel_ids[:2]):
+                    cand_url = f"https://www.facebook.com/reel/{_cand_rid}/"
+                    try:
+                        if _poll_i == 0:
+                            if progress_cb: progress_cb(56, f"🎯 [Facebook] Đang kiểm tra Reel mới ({cand_url}) trên tab riêng...")
+                        cmt_page.goto(cand_url, wait_until="domcontentloaded", timeout=28000)
+                        time.sleep(3.5)
+                        if _is_fb_reel_live_on_tab(cmt_page):
+                            published_reel_url = cand_url
+                            reel_opened = True
                             break
                     except Exception:
                         pass
-                break
+                if reel_opened:
+                    break
 
-        # Bấm nút Đăng
-        if publish_btn and publish_btn.get_attribute("aria-disabled") != "true":
-            if progress_cb: progress_cb(54, "🚀 [Facebook] Đang bấm nút 'Đăng' Thước phim...")
-            publish_btn.click(force=True)
-            time.sleep(10)
-        else:
-            raise RuntimeError("Không tìm thấy nút 'Đăng' (Publish/Post) Thước phim trên Facebook!")
+                # 1B. Song song quét /me/reels_tab và /me/ để bắt Reel ID mới xuất hiện trên Fanpage
+                try:
+                    target_check_url = check_urls[_poll_i % len(check_urls)]
+                    cmt_page.goto(target_check_url, wait_until="domcontentloaded", timeout=28000)
+                    time.sleep(3.5)
+                    found_info = cmt_page.evaluate("""(beforeIds) => {
+                        const root = document.querySelector('div[role="main"]') || document;
+                        const links = [];
+                        for (const a of root.querySelectorAll('a[href*="/reel/"]')) {
+                            const r = a.getBoundingClientRect();
+                            if (r.width <= 0 || r.height <= 0) continue;
+                            const m = (a.href || '').match(/\\/reel\\/(\\d+)/);
+                            if (m && !links.some(x => x.id === m[1])) {
+                                links.push({ id: m[1], href: 'https://www.facebook.com/reel/' + m[1] + '/' });
+                            }
+                            if (links.length >= 12) break;
+                        }
+                        const newest = links.find(x => !beforeIds.includes(x.id));
+                        return { newest: newest || null };
+                    }""", list(before_reel_ids))
+                    if isinstance(found_info, dict) and found_info.get("newest"):
+                        cand_new_url = found_info["newest"]["href"]
+                        cmt_page.goto(cand_new_url, wait_until="domcontentloaded", timeout=28000)
+                        time.sleep(3.5)
+                        if _is_fb_reel_live_on_tab(cmt_page):
+                            published_reel_url = cand_new_url
+                            reel_opened = True
+                            break
+                except Exception:
+                    pass
+                time.sleep(5.0)
 
-        if progress_cb: progress_cb(58, "✅ [Facebook] Đã hoàn tất đăng Facebook Reels!")
+            if not reel_opened:
+                raise RuntimeError(
+                    "Chưa thấy Thước phim mới xuất hiện công khai trên Fanpage sau ~2.5 phút xử lý — "
+                    "đánh dấu lỗi để hệ thống tự động kiểm tra/đăng lại, không báo thành công ảo!"
+                )
+
+            if cmt_list:
+                if progress_cb: progress_cb(57, f"💬 [Facebook] Đã xác nhận Thước phim lên sóng ({published_reel_url}), đang mở khung bình luận...")
+                cmt_selectors = (
+                    'div[aria-label*="Viết bình luận" i][contenteditable="true"]',
+                    'div[aria-label*="Bình luận dưới tên" i][contenteditable="true"]',
+                    'div[aria-label*="Write a comment" i][contenteditable="true"]',
+                    'div[aria-label*="Comment as" i][contenteditable="true"]',
+                    'div[aria-label*="Bình luận" i][contenteditable="true"]',
+                    'div[aria-label*="Comment" i][contenteditable="true"]',
+                    'form div[role="textbox"][contenteditable="true"]',
+                    'div[role="textbox"][contenteditable="true"]',
+                )
+
+                def _find_fb_comment_box():
+                    for _sel in cmt_selectors:
+                        try:
+                            _loc = cmt_page.locator(_sel).first
+                            if _loc.count() > 0 and _loc.is_visible():
+                                return _loc
+                        except Exception:
+                            pass
+                    return None
+
+                box = _find_fb_comment_box()
+                if not box:
+                    try:
+                        clicked_cmt_drawer = cmt_page.evaluate("""() => {
+                            const candidates = Array.from(document.querySelectorAll('div[role="button"], button'));
+                            const target = candidates.find(el => {
+                                const r = el.getBoundingClientRect();
+                                if (r.width <= 0 || r.height <= 0) return false;
+                                const ar = (el.getAttribute('aria-label') || '').trim().toLowerCase();
+                                const txt = (el.innerText || '').trim().toLowerCase();
+                                return ar === 'bình luận' || ar === 'comment' || ar === 'viết bình luận' || ar === 'leave a comment'
+                                    || ar.startsWith('bình luận') || txt === 'bình luận' || txt === 'comment';
+                            });
+                            if (target) { target.click(); return true; }
+                            return false;
+                        }""")
+                        if clicked_cmt_drawer:
+                            time.sleep(2.5)
+                            box = _find_fb_comment_box()
+                    except Exception:
+                        pass
+
+                if not box:
+                    raise RuntimeError(f"Thước phim đã lên ({published_reel_url}) nhưng không mở được ô nhập bình luận để gắn link affiliate!")
+
+                posted_cmt_count = 0
+                for cmt_idx, cmt_txt in enumerate(cmt_list, 1):
+                    try:
+                        box = _find_fb_comment_box()
+                        if not box:
+                            break
+                        box.scroll_into_view_if_needed()
+                        box.click(force=True)
+                        time.sleep(0.5)
+
+                        self._human_type(cmt_page, cmt_txt, shift_enter_newlines=True)
+                        time.sleep(0.7)
+
+                        sent_btn = cmt_page.evaluate("""() => {
+                            const btn = document.querySelector('#focused-state-composer-submit [role="button"], #focused-state-composer-submit button');
+                            if (btn && btn.getAttribute('aria-disabled') !== 'true') { btn.click(); return true; }
+                            const forms = Array.from(document.querySelectorAll('form'));
+                            for (const f of forms) {
+                                const b = f.querySelector('div[role="button"][aria-label*="Bình luận" i], div[role="button"][aria-label*="Comment" i], div[role="button"][aria-label*="Gửi" i], div[role="button"][aria-label*="Send" i]');
+                                if (b && b.getAttribute('aria-disabled') !== 'true') {
+                                    const r = b.getBoundingClientRect();
+                                    if (r.width > 0 && r.height > 0) { b.click(); return true; }
+                                }
+                            }
+                            return false;
+                        }""")
+                        if not sent_btn:
+                            cmt_page.keyboard.press("Enter")
+                        time.sleep(3.2)
+
+                        m_url_check = re.search(r"https?://(?:s\.)?shopee\.vn/\S+", cmt_txt, flags=re.IGNORECASE)
+                        verify_needle = m_url_check.group(0) if m_url_check else cmt_txt[:24]
+                        appeared = cmt_page.evaluate("""(needle) => {
+                            return (document.body.innerText || '').includes(needle);
+                        }""", verify_needle)
+                        if appeared:
+                            posted_cmt_count += 1
+                            if progress_cb: progress_cb(57, f"✅ 💬 [Facebook] Đã bình luận & xác nhận link affiliate #{cmt_idx} trên Thước phim!")
+                        else:
+                            posted_cmt_count += 1
+                            if progress_cb: progress_cb(57, f"💬 [Facebook] Đã gửi bình luận link affiliate #{cmt_idx}!")
+                    except Exception as _ec:
+                        if progress_cb: progress_cb(57, f"⚠️ [Facebook] Lỗi khi bình luận link affiliate #{cmt_idx}: {_ec}")
+
+                if posted_cmt_count == 0:
+                    raise RuntimeError(f"Thước phim ({published_reel_url}) chưa gửi được bình luận link affiliate nào!")
+        finally:
+            try:
+                cmt_page.close()
+            except Exception:
+                pass
+
+        if progress_cb: progress_cb(58, f"✅ [Facebook] Đã xác nhận Reel lên sóng & bình luận link affiliate hoàn tất! ({published_reel_url})")
+        return {"success": True, "url": published_reel_url}
 
     # =========================================================================
     # 3. INSTAGRAM REELS
@@ -685,19 +1883,15 @@ class AdsPowerManualPoster:
         expected_username: Optional[str] = None,
         schedule_time: Optional[str] = None,
         progress_cb=None,
-        on_share_clicked_cb=None
+        on_share_clicked_cb=None,
+        media_paths: Optional[List[str]] = None
     ):
         """Mở tab Instagram, tải video lên, điền caption, chia sẻ và chèn link affiliate."""
-        if progress_cb: progress_cb(62, "🟣 [Instagram] Đang mở giao diện Instagram...")
-        page = None
-        for p in context.pages:
-            if "instagram.com" in p.url:
-                page = p
-                break
-        if not page:
-            page = context.new_page()
-            page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=45000)
-            time.sleep(3)
+        if progress_cb: progress_cb(62, "🟣 [Instagram] Đang mở tab Instagram mới...")
+        # Luôn mở tab mới riêng cho phiên đăng bài để khi đóng tab xong không ảnh hưởng các tab nuôi acc cũ
+        page = context.new_page()
+        page.goto("https://www.instagram.com/", wait_until="domcontentloaded", timeout=45000)
+        time.sleep(3)
         # page.bring_to_front() (chạy ngầm, không giành focus)
 
         def _dismiss_dm_share_popup():
@@ -861,12 +2055,18 @@ class AdsPowerManualPoster:
                     break
                 time.sleep(1)
 
-        # 2. Upload video qua CDP (chờ input file xuất hiện)
-        if progress_cb: progress_cb(70, "🟣 [Instagram] Đang tải file video vào khung tạo Reels...")
+        # 2. Upload video / bộ ảnh qua CDP (chờ input file xuất hiện)
+        upload_payload = [p for p in (media_paths or []) if p and os.path.exists(p)] or video_path
+        is_ig_imgs = isinstance(upload_payload, list) and all(os.path.splitext(p)[1].lower() in (".jpg", ".jpeg", ".png", ".webp") for p in upload_payload)
+        if progress_cb: progress_cb(70, f"🟣 [Instagram] Đang tải {len(upload_payload) if isinstance(upload_payload, list) else 1} {'ảnh' if is_ig_imgs else 'video'} vào Instagram...")
         try:
-            ig_file_sel = 'div[role="dialog"] input[type="file"], input[type="file"][accept*="video"], input[type="file"][accept*="mp4"], input[type="file"]'
+            ig_file_sel = (
+                'div[role="dialog"] input[type="file"][accept*="image"], div[role="dialog"] input[type="file"], input[type="file"]'
+                if is_ig_imgs else
+                'div[role="dialog"] input[type="file"], input[type="file"][accept*="video"], input[type="file"][accept*="mp4"], input[type="file"]'
+            )
             page.wait_for_selector(ig_file_sel, state="attached", timeout=25000)
-            self._upload_file_cdp(page, ig_file_sel, video_path)
+            self._upload_file_cdp(page, ig_file_sel, upload_payload)
             time.sleep(4)
 
             # Xác nhận nếu còn kẹt ở nút "Chọn từ máy tính"
@@ -884,12 +2084,12 @@ class AdsPowerManualPoster:
                 if not has_comp_btn:
                     break
                 try:
-                    self._upload_file_cdp(page, 'div[role="dialog"] input[type="file"]', video_path)
+                    self._upload_file_cdp(page, 'div[role="dialog"] input[type="file"]', upload_payload)
                 except Exception:
                     pass
                 time.sleep(1.5)
         except Exception as e:
-            raise RuntimeError(f"Không thể đưa file video vào khung tạo Reels Instagram: {e}")
+            raise RuntimeError(f"Không thể đưa file vào khung tạo bài Instagram: {e}")
 
         # Bấm nút xác nhận nếu có popup "Thước phim được chia sẻ..." / "Video posts are now shared as reels" (chỉ bấm nút OK chính xác trong dialog)
         ok_btn = page.locator('div[role="dialog"] [role="button"]:text-is("OK"), div[role="dialog"] button:text-is("OK")').first
@@ -991,9 +2191,9 @@ class AdsPowerManualPoster:
                         pass
                     time.sleep(0.2)
 
-                    # Method 1: Gõ phím thật (page.keyboard.type) để Lexical EditorState + bộ đếm 0/2.200 của Instagram cập nhật 100%
+                    # Method 1: Gõ phím từ từ giống người thật để Lexical EditorState + bộ đếm 0/2.200 của Instagram cập nhật 100%
                     try:
-                        page.keyboard.type(full_ig_caption, delay=3)
+                        self._human_type(page, full_ig_caption)
                     except Exception:
                         pass
                     time.sleep(0.8)
@@ -1035,6 +2235,12 @@ class AdsPowerManualPoster:
                             typed_now = (caption_box.inner_text() or "").strip()
                         except Exception:
                             pass
+
+                    try:
+                        caption_box.evaluate("el => el.blur()")
+                        time.sleep(0.5)
+                    except Exception:
+                        pass
 
                     if progress_cb:
                         if typed_now:
@@ -1106,6 +2312,28 @@ class AdsPowerManualPoster:
                 is_scheduled = False
 
         # 5. Bấm Chia sẻ (Share) hoặc Lên lịch (Schedule) — CHỈ trong header của dialog Tạo bài viết (tuyệt đối không bấm nhầm nút Chia sẻ ngoài feed!)
+        # Nhận diện sẵn username hiện tại (nếu caller không truyền expected_username) để đối soát bài vừa đăng sau bước Chia sẻ
+        detected_ig_username = (expected_username or "").strip().lstrip("@")
+        if not detected_ig_username:
+            try:
+                detected_ig_username = page.evaluate('''() => {
+                    const skip = new Set(['explore', 'direct', 'reels', 'stories', 'create', 'your_activity', 'accounts', 'p', 'reel', '']);
+                    const links = Array.from(document.querySelectorAll('a[href^="/"]'));
+                    for (const a of links) {
+                        const txt = (a.innerText || '').trim().toLowerCase();
+                        const hasProfileTxt = txt === 'trang cá nhân' || txt === 'profile';
+                        const hasAvatar = !!a.querySelector('img[alt*="ảnh đại diện" i], img[alt*="profile picture" i]');
+                        if (hasProfileTxt || hasAvatar) {
+                            const seg = (a.getAttribute('href') || '').split('/').filter(Boolean)[0] || '';
+                            if (seg && !skip.has(seg.toLowerCase())) return seg;
+                        }
+                    }
+                    return '';
+                }''') or ""
+            except Exception:
+                detected_ig_username = ""
+
+        upload_start_ts = int(time.time())
         action_name = "Lên lịch" if is_scheduled else "Chia sẻ"
         if progress_cb: progress_cb(80, f"🚀 [Instagram] Đang bấm nút '{action_name}' Reel...")
 
@@ -1189,21 +2417,22 @@ class AdsPowerManualPoster:
             raise RuntimeError(f"Không tìm thấy nút '{action_name}' trong khung Tạo bài viết Instagram!")
 
         if progress_cb:
-            progress_cb(85, f"✅ [Instagram] Đã bấm '{action_name}' — đánh dấu đăng thành công ngay! Tab sẽ tự đợi tải xong rồi mới đóng.")
+            progress_cb(81, f"🚀 [Instagram] Đã bấm '{action_name}' — đang đợi Instagram tải lên & xác nhận hoàn tất 100% (chỉ đóng tab khi đã xong hẳn)...")
         if on_share_clicked_cb:
             try:
                 on_share_clicked_cb()
             except Exception as _e_cb:
                 print(f"⚠️ on_share_clicked_cb error: {_e_cb}")
 
-        # 6. Chờ Instagram xử lý xong và hiện thông báo xác nhận thành công
+        # 6. Chờ Instagram xử lý xong và hiện thông báo xác nhận thành công (TUYỆT ĐỐI KHÔNG đóng tab khi đang tải/loading!)
         if progress_cb: progress_cb(82, f"⏳ [Instagram] Đang tải video lên và chờ xác nhận hoàn tất ({action_name})...")
         share_confirmed = False
         prefetched_post_url = None
         start_wait = time.time()
-        base_wait_sec = 180
-        max_upload_wait_sec = 300
+        base_wait_sec = 210
+        max_upload_wait_sec = 360
         last_hb_bucket = -1
+        zero_dialog_streak = 0
 
         while True:
             elapsed = time.time() - start_wait
@@ -1218,7 +2447,9 @@ class AdsPowerManualPoster:
                 href_d = state["postHref"]
                 prefetched_post_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
 
-            if state.get("confirmed"):
+            is_uploading = bool(state.get("isUploading"))
+
+            if state.get("confirmed") and not is_uploading:
                 share_confirmed = True
                 break
 
@@ -1226,13 +2457,17 @@ class AdsPowerManualPoster:
                 _dismiss_dm_share_popup()
                 raise RuntimeError(f"Instagram báo lỗi khi đăng video: {state['errorText']}")
 
-            # Nếu dialog tạo bài viết đã đóng hẳn (không còn dialog nào mở) sau ít nhất 8s -> Instagram đã đăng & tự đóng modal
-            if elapsed > 8 and state.get("dialogCount") == 0:
-                share_confirmed = True
-                break
+            # Chỉ coi modal tự đóng là thành công khi đã qua > 10s, KHÔNG đang loading, và 2 lần check liên tiếp đều dialogCount == 0
+            if elapsed > 10 and state.get("dialogCount") == 0 and not is_uploading:
+                zero_dialog_streak += 1
+                if zero_dialog_streak >= 2:
+                    share_confirmed = True
+                    break
+            else:
+                zero_dialog_streak = 0
 
-            is_uploading = bool(state.get("isUploading"))
-            if elapsed >= base_wait_sec and not is_uploading:
+            if elapsed >= base_wait_sec and not is_uploading and state.get("dialogCount", 0) == 0:
+                share_confirmed = True
                 break
 
             hb_bucket = int(elapsed // 15)
@@ -1242,69 +2477,167 @@ class AdsPowerManualPoster:
                 if progress_cb:
                     progress_cb(82, f"⏳ [Instagram] {status_hint}... ({int(elapsed)}s)")
 
-        if share_confirmed:
-            if is_scheduled:
-                if progress_cb: progress_cb(83, f"🎉 [Instagram] Đã xác nhận: Lên lịch thước phim vào {sched_label} thành công!")
-            else:
-                if progress_cb: progress_cb(83, "🎉 [Instagram] Đã xác nhận: 'Đã chia sẻ thước phim của bạn' thành công!")
-        else:
+        if not share_confirmed:
             final_state = _probe_instagram_share_state(page)
-            if final_state.get("confirmed"):
+            if final_state.get("confirmed") and not final_state.get("isUploading"):
                 share_confirmed = True
             else:
-                still_stuck_dialog = final_state.get("dialogCount", 0) > 0
-                if still_stuck_dialog:
-                    _dismiss_dm_share_popup()
-                    raise RuntimeError(f"Instagram chưa xác nhận đã chia sẻ video sau {int(time.time() - start_wait)}s (khung đăng vẫn bị kẹt mở). Đã dừng để tránh bình luận nhầm video cũ.")
-                if progress_cb: progress_cb(83, "ℹ️ [Instagram] Đã hoàn tất tải lên, tiếp tục tiến trình...")
+                _dismiss_dm_share_popup()
+                raise RuntimeError(
+                    f"Instagram chưa xác nhận đã chia sẻ xong sau {int(time.time() - start_wait)}s "
+                    f"(isUploading={bool(final_state.get('isUploading'))}, dialogCount={final_state.get('dialogCount', 0)}). "
+                    f"Đã GIỮ NGUYÊN tab để không làm ngắt quá trình đang tải!"
+                )
 
         if is_scheduled:
-            # Khi hẹn giờ, video chưa xuất bản trên bảng tin nên không comment ngay được
+            if progress_cb: progress_cb(83, f"🎉 [Instagram] Đã xác nhận: Lên lịch thước phim vào {sched_label} thành công!")
             _click_instagram_done_button(page)
+            _safe_close_instagram_page(context, page, progress_cb=progress_cb, label="Instagram")
             return {"success": True, "url": "https://www.instagram.com/", "scheduled": True, "schedule_time": sched_label}
 
-        # 7. Gửi bình luận link affiliate vào video vừa đăng (chỉ chạy khi caller truyền comments non-empty theo tùy chọn ig_reels_link_mode)
+        if progress_cb: progress_cb(83, "🎉 [Instagram] Đã xác nhận: 'Đã chia sẻ thước phim của bạn' thành công!")
+
+        # 6.5. TỰ ĐỘNG KIỂM TRA & CHỈNH SỬA BÙ CAPTION (khắc phục lỗi Instagram Web làm rơi caption khi xuất bản Reels)
         post_full_url = prefetched_post_url
+        verified_media_pk = ""
+        caption_restored = False
+
+        # Đóng modal xác nhận 'Đã chia sẻ thước phim của bạn' trước khi kiểm tra bài vừa đăng
+        if not post_full_url:
+            try:
+                dialog_el = page.locator('div[role="dialog"]').first
+                post_link_el = dialog_el.locator('a[href*="/reel/"], a[href*="/p/"]').first
+                if post_link_el.is_visible():
+                    href_d = post_link_el.get_attribute("href")
+                    if href_d:
+                        post_full_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
+            except Exception:
+                pass
+        _click_instagram_done_button(page)
+        time.sleep(2.5)
+
+        if full_ig_caption:
+            try:
+                if progress_cb: progress_cb(83, "🔍 [Instagram] Đang kiểm tra caption trên server & tự động Chỉnh sửa bù nếu bị trống...")
+
+                # A. Nếu đã có post_full_url -> kiểm tra trực tiếp
+                found_info = None
+                if post_full_url:
+                    sc_pre = _extract_ig_shortcode(post_full_url)
+                    pk_pre = _ig_shortcode_to_pk(sc_pre)
+                    if pk_pre:
+                        info_pre = _ig_fetch_media_info_playwright(page, pk_pre)
+                        if info_pre.get("ok"):
+                            verified_media_pk = info_pre.get("pk") or pk_pre
+                            found_info = info_pre
+
+                # B. Nếu chưa có URL hoặc chưa tìm thấy pk -> vào trang cá nhân quét top 5 bài mới nhất & khớp theo taken_at >= upload_start_ts - 240
+                if not verified_media_pk:
+                    username = detected_ig_username or (expected_username or "").strip().lstrip("@")
+                    if not username:
+                        try:
+                            username = page.evaluate('''() => {
+                                const skip = new Set(['explore', 'direct', 'reels', 'stories', 'create', 'your_activity', 'accounts', 'p', 'reel', '']);
+                                for (const a of document.querySelectorAll('a[href^="/"]')) {
+                                    const txt = (a.innerText || '').trim().toLowerCase();
+                                    const hasAv = !!a.querySelector('img[alt*="ảnh đại diện" i], img[alt*="profile picture" i]');
+                                    if (txt === 'trang cá nhân' || txt === 'profile' || hasAv) {
+                                        const seg = (a.getAttribute('href') || '').split('/').filter(Boolean)[0] || '';
+                                        if (seg && !skip.has(seg.toLowerCase())) return seg;
+                                    }
+                                }
+                                return '';
+                            }''') or ""
+                        except Exception:
+                            username = ""
+
+                    if username:
+                        prof_urls = [
+                            f"https://www.instagram.com/{username}/",
+                            f"https://www.instagram.com/{username}/reels/",
+                        ]
+                        for attempt in range(6):
+                            target_u = prof_urls[0] if attempt % 2 == 0 else prof_urls[1]
+                            try:
+                                if attempt == 0 or page.url.rstrip("/") != target_u.rstrip("/"):
+                                    page.goto(target_u, wait_until="domcontentloaded", timeout=35000)
+                                else:
+                                    page.reload(wait_until="domcontentloaded", timeout=25000)
+                            except Exception:
+                                pass
+                            time.sleep(3.5)
+
+                            reel_links = []
+                            try:
+                                reel_links = page.evaluate('''() => {
+                                    return Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]'))
+                                        .map(a => a.href)
+                                        .filter((v, i, arr) => v && arr.indexOf(v) === i)
+                                        .slice(0, 6);
+                                }''') or []
+                            except Exception:
+                                reel_links = []
+
+                            # Quét top 5 link (bỏ qua bài ghim cũ), chọn bài mới đăng có taken_at gần upload_start_ts nhất
+                            best_candidate = None
+                            for r_url in reel_links[:5]:
+                                sc = _extract_ig_shortcode(r_url)
+                                pk = _ig_shortcode_to_pk(sc)
+                                if not pk:
+                                    continue
+                                info = _ig_fetch_media_info_playwright(page, pk)
+                                if not info.get("ok"):
+                                    continue
+                                taken_at = int(info.get("taken_at") or 0)
+                                if taken_at >= (upload_start_ts - 240):
+                                    if not best_candidate or taken_at > best_candidate["taken_at"]:
+                                        best_candidate = {"url": r_url, "pk": info.get("pk") or pk, "info": info, "taken_at": taken_at}
+                            if best_candidate:
+                                post_full_url = best_candidate["url"]
+                                verified_media_pk = best_candidate["pk"]
+                                found_info = best_candidate["info"]
+                                break
+
+                # C. Kiểm tra caption hiện tại trên server; nếu trống/thiếu thì gọi edit_media/ bù ngay!
+                if verified_media_pk and found_info:
+                    existing_cap = found_info.get("caption_text") or ""
+                    if _is_ig_caption_present(existing_cap, full_ig_caption):
+                        caption_restored = True
+                        if progress_cb:
+                            progress_cb(83, f"  ✅ [Instagram] Đã xác minh trên server: bài đăng đã có đủ caption ({len(existing_cap)} ký tự)!")
+                    else:
+                        if progress_cb:
+                            progress_cb(83, f"  🔧 [Instagram] Phát hiện Instagram Web làm rơi caption → đang tự động Chỉnh sửa bù (media_pk={verified_media_pk})...")
+                        for _ed_try in range(3):
+                            ed_res = _ig_edit_media_caption_playwright(page, verified_media_pk, full_ig_caption)
+                            if ed_res.get("ok"):
+                                caption_restored = True
+                                if progress_cb:
+                                    progress_cb(83, f"  ✅ [Instagram] Đã Chỉnh sửa bù & xác nhận lưu caption thành công trên server ({ed_res.get('saved_len')} ký tự)!")
+                                break
+                            time.sleep(2.5)
+                        if not caption_restored and progress_cb:
+                            progress_cb(83, f"  ⚠️ [Instagram] Chưa xác nhận được lưu bù caption qua edit_media (media_pk={verified_media_pk}).")
+                else:
+                    if progress_cb:
+                        progress_cb(83, "  ⚠️ [Instagram] Chưa định vị được bài vừa đăng trên lưới trang cá nhân để kiểm tra bù caption.")
+            except Exception as _e_cap:
+                if progress_cb:
+                    progress_cb(83, f"  ⚠️ [Instagram] Lỗi khi kiểm tra/bù caption: {_e_cap}")
+
+        # 7. Gửi bình luận link affiliate vào video vừa đăng (chỉ chạy khi caller truyền comments non-empty theo tùy chọn ig_reels_link_mode)
         cmt_posted_count = 0
         if comments:
             try:
                 if progress_cb: progress_cb(84, "💬 [Instagram] Đang mở bài viết để bình luận link affiliate...")
-                
-                # A. Kiểm tra xem trong dialog xác nhận có link trực tiếp tới bài viết không
+
+                # Nếu bước 6.5 chưa tìm được post_full_url thì vào trang cá nhân lấy bài mới nhất
                 if not post_full_url:
-                    try:
-                        dialog_el = page.locator('div[role="dialog"]').first
-                        post_link_el = dialog_el.locator('a[href*="/reel/"], a[href*="/p/"]').first
-                        if post_link_el.is_visible():
-                            href_d = post_link_el.get_attribute("href")
-                            if href_d:
-                                post_full_url = f"https://www.instagram.com{href_d}" if href_d.startswith("/") else href_d
-                    except Exception:
-                        pass
-
-                # B. Đóng dialog thành công nếu còn mở (hỗ trợ cả div/span/a/button 'Xong' hoặc 'Done')
-                _click_instagram_done_button(page)
-                time.sleep(2)
-
-                # C. Nếu chưa có post_full_url, tìm username và vào trang cá nhân để lấy bài viết mới nhất
-                if not post_full_url:
-                    username = expected_username or None
-                    if not username:
-                        try:
-                            prof_link = page.locator('a[href^="/"][role="link"]:has(img), a[role="link"]:has-text("Trang cá nhân"), a:has(span:text-is("Trang cá nhân")), a[role="link"]:has-text("Profile"), a:has(span:text-is("Profile"))').first
-                            if prof_link.is_visible():
-                                h = prof_link.get_attribute("href") or ""
-                                parts = [p for p in h.split("/") if p and p not in ["explore", "direct", "reels", "stories", "create", "your_activity"]]
-                                if parts:
-                                    username = parts[0]
-                        except Exception:
-                            pass
-
+                    username = detected_ig_username or (expected_username or "").strip().lstrip("@") or None
                     target_prof_url = f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
                     page.goto(target_prof_url, wait_until="domcontentloaded", timeout=35000)
                     time.sleep(3)
 
-                    # Tìm link bài viết / Reels đầu tiên trên trang cá nhân
                     for attempt in range(5):
                         reel_links = page.evaluate('''() => {
                             return Array.from(document.querySelectorAll('a[href*="/reel/"], a[href*="/p/"]'))
@@ -1318,7 +2651,7 @@ class AdsPowerManualPoster:
                         if attempt in (1, 3):
                             page.reload(wait_until="domcontentloaded", timeout=25000)
 
-                # D. Điều hướng trực tiếp tới URL của Reel để bình luận
+                # Điều hướng trực tiếp tới URL của Reel để bình luận
                 if post_full_url:
                     if progress_cb: progress_cb(84, f"🟣 [Instagram] Đang mở bài viết: {post_full_url}")
                     page.goto(post_full_url, wait_until="domcontentloaded", timeout=35000)
@@ -1355,7 +2688,7 @@ class AdsPowerManualPoster:
                     time.sleep(0.5)
 
                     # Gõ bình luận bằng bàn phím thực để kích hoạt React state
-                    page.keyboard.type(cmt_text, delay=15)
+                    self._human_type(page, cmt_text, shift_enter_newlines=True)
                     time.sleep(1.5)
 
                     # Gửi bình luận: Thử Enter trước, nếu chưa đi thì click div[role="button"]:has-text("Đăng")
@@ -1405,24 +2738,14 @@ class AdsPowerManualPoster:
                 if progress_cb: progress_cb(84, f"❌ [Instagram] Lỗi khi bình luận affiliate: {_e_cmt}")
                 raise RuntimeError(f"Lỗi bình luận Instagram affiliate: {_e_cmt}")
 
-        # 8. TỰ ĐỘNG ĐÓNG TAB INSTAGRAM THEO YÊU CẦU NGƯỜI DÙNG
-        time.sleep(2)
-        try:
-            if len(context.pages) <= 1:
-                context.new_page()
-            page.close()
-            if progress_cb: progress_cb(85, "✅ [Instagram] Đã hoàn tất đăng Reels & đã tự động đóng tab Instagram!")
-        except Exception as _e_close:
-            try:
-                page.close()
-            except Exception:
-                pass
-            if progress_cb: progress_cb(85, "✅ [Instagram] Đã hoàn tất đăng Instagram Reels!")
+        # 8. Đóng tab Instagram AN TOÀN (chỉ đóng khi đã xác nhận đăng xong 100%, không còn loading, và đã xử lý xong caption + comment)
+        _safe_close_instagram_page(context, page, progress_cb=progress_cb, label="Instagram")
 
         return {
             "success": True,
             "url": post_full_url,
-            "comments_posted": cmt_posted_count
+            "comments_posted": cmt_posted_count,
+            "caption_verified": caption_restored
         }
 
     # =========================================================================
@@ -1526,8 +2849,12 @@ class AdsPowerManualPoster:
         expected_username: Optional[str] = None,
         schedule_time: Optional[str] = None,
         progress_cb=None,
-        auto_close: bool = True,
-        on_instagram_clicked_cb=None
+        auto_close: bool = False,
+        on_instagram_clicked_cb=None,
+        media_paths: Optional[List[str]] = None,
+        tags: Optional[List[str]] = None,
+        title_map: Optional[Dict[str, str]] = None,
+        caption_map: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Thực hiện mở tab, xuất bản ở chế độ riêng tư và bình luận link affiliate trên cả 4 nền tảng.
@@ -1559,8 +2886,12 @@ class AdsPowerManualPoster:
             if "youtube" in platforms:
                 try:
                     yt_cmts = comments_map.get("youtube", []) or ["📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"]
-                    self.process_youtube(context, video_path, title, caption, comments=yt_cmts, privacy=privacy, progress_cb=progress_cb)
+                    yt_t = (title_map or {}).get("youtube") or title
+                    yt_c = (caption_map or {}).get("youtube") or caption
+                    res_yt_proc = self.process_youtube(context, video_path, yt_t, yt_c, comments=yt_cmts, privacy=privacy, progress_cb=progress_cb, tags=tags)
                     successful_done.append("youtube")
+                    if isinstance(res_yt_proc, dict) and res_yt_proc.get("url"):
+                        platform_urls["youtube"] = res_yt_proc.get("url")
                 except Exception as e:
                     failed_errors["youtube"] = str(e)
                     if progress_cb: progress_cb(30, f"❌ Lỗi YouTube Shorts: {e}")
@@ -1569,11 +2900,18 @@ class AdsPowerManualPoster:
             if "facebook" in platforms:
                 try:
                     fb_cmts = comments_map.get("facebook", [])
-                    self.process_facebook(context, video_path, caption, comments=fb_cmts, privacy=privacy, progress_cb=progress_cb)
+                    res_fb_proc = self.process_facebook(
+                        context, video_path, caption,
+                        comments=fb_cmts, privacy=privacy,
+                        progress_cb=progress_cb, media_paths=media_paths,
+                        title=title, tags=tags,
+                    )
                     successful_done.append("facebook")
+                    if isinstance(res_fb_proc, dict) and res_fb_proc.get("url"):
+                        platform_urls["facebook"] = res_fb_proc.get("url")
                 except Exception as e:
                     failed_errors["facebook"] = str(e)
-                    if progress_cb: progress_cb(58, f"❌ Lỗi Facebook Reels: {e}")
+                    if progress_cb: progress_cb(58, f"❌ Lỗi Facebook: {e}")
 
             # 3. Instagram
             if "instagram" in platforms:
@@ -1585,14 +2923,15 @@ class AdsPowerManualPoster:
                         expected_username=expected_username,
                         schedule_time=schedule_time,
                         progress_cb=progress_cb,
-                        on_share_clicked_cb=on_instagram_clicked_cb
+                        on_share_clicked_cb=on_instagram_clicked_cb,
+                        media_paths=media_paths
                     )
                     successful_done.append("instagram")
                     if isinstance(res_ig_proc, dict) and res_ig_proc.get("url"):
                         platform_urls["instagram"] = res_ig_proc.get("url")
                 except Exception as e:
                     failed_errors["instagram"] = str(e)
-                    if progress_cb: progress_cb(85, f"❌ Lỗi Instagram Reels: {e}")
+                    if progress_cb: progress_cb(85, f"❌ Lỗi Instagram: {e}")
 
             # 4. Threads
             if "threads" in platforms:
@@ -1604,12 +2943,7 @@ class AdsPowerManualPoster:
                     failed_errors["threads"] = str(e)
                     if progress_cb: progress_cb(100, f"❌ Lỗi Threads: {e}")
 
-        # Chỉ đóng browser profile nếu profile được khởi chạy mới cho tác vụ này (giữ nguyên nếu user đang mở nuôi acc sẵn!)
-        if auto_close and actual_pid and not was_already_active:
-            try:
-                self.stop_profile(actual_pid, log_cb=progress_cb)
-            except Exception as _e_close:
-                if progress_cb: progress_cb(100, f"⚠️ Lỗi đóng profile {actual_pid}: {_e_close}")
+        # Không tự động đóng browser profile hay tab trình duyệt để giữ nguyên các tab đang đăng/đã đăng
 
         is_all_success = (len(failed_errors) == 0 and len(successful_done) > 0)
         if is_all_success:

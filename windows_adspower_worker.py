@@ -47,10 +47,101 @@ MAX_TASKS = 100
 WORKER_TASKS = OrderedDict()
 TASKS_LOCK = threading.Lock()
 WORKER_CANCELLED = set()
-MAX_CONCURRENT_ADSPOWER = max(1, int(os.environ.get("MAX_CONCURRENT_ADSPOWER", "20")))
-ADSPOWER_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_ADSPOWER)
+class _DynamicConcurrencyGate:
+    """Cổng giới hạn số Profile AdsPower chạy song song — hỗ trợ đổi số luồng trực tiếp lúc đang chạy."""
+    def __init__(self, limit: int = 4):
+        self._cond = threading.Condition()
+        self._limit = max(1, min(20, int(limit or 4)))
+        self._active = 0
+
+    def get_limit(self) -> int:
+        with self._cond:
+            return self._limit
+
+    def set_limit(self, new_limit: int) -> int:
+        with self._cond:
+            self._limit = max(1, min(20, int(new_limit or 4)))
+            self._cond.notify_all()
+            return self._limit
+
+    def __enter__(self):
+        with self._cond:
+            while self._active >= self._limit:
+                self._cond.wait(timeout=1.0)
+            self._active += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        with self._cond:
+            self._active = max(0, self._active - 1)
+            self._cond.notify_all()
+        return False
+
+
+MAX_CONCURRENT_ADSPOWER = max(1, min(20, int(os.environ.get("MAX_CONCURRENT_ADSPOWER", "4"))))
+ADSPOWER_SEMAPHORE = _DynamicConcurrencyGate(MAX_CONCURRENT_ADSPOWER)
 _PROFILE_LOCKS = {}
 _PROFILE_LOCKS_GUARD = threading.Lock()
+_RESTART_LOCK = threading.Lock()
+_RESTARTING = False
+_ACTIVE_HTTP_SERVER = None
+RESTART_EXIT_CODE = 42
+
+
+def _schedule_worker_restart(delay_sec: float = 0.45) -> dict:
+    """Schedule a clean worker restart after flushing the HTTP response."""
+    global _RESTARTING
+    with _RESTART_LOCK:
+        mode = "bat_loop" if os.environ.get("WORKER_AUTO_RESTART_LOOP") == "1" else "self_respawn"
+        old_pid = os.getpid()
+        if _RESTARTING:
+            return {
+                "success": True,
+                "restarting": True,
+                "already_pending": True,
+                "old_pid": old_pid,
+                "mode": mode,
+                "message": "Worker đang trong quá trình khởi động lại...",
+            }
+        _RESTARTING = True
+
+    def _do_restart():
+        global _ACTIVE_HTTP_SERVER
+        time.sleep(max(0.2, float(delay_sec)))
+        srv = _ACTIVE_HTTP_SERVER
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+            time.sleep(0.35)
+
+        if os.environ.get("WORKER_AUTO_RESTART_LOOP") == "1":
+            print(f"\n🔄 [Worker Restart] Đóng PID {old_pid} (mã {RESTART_EXIT_CODE}) để .bat khởi động lại...", flush=True)
+            os._exit(RESTART_EXIT_CODE)
+
+        try:
+            script_path = os.path.abspath(sys.argv[0]) if sys.argv and sys.argv[0] else os.path.abspath(__file__)
+            cmd = [sys.executable, "-u", script_path, *sys.argv[1:]]
+            print(f"\n🔄 [Worker Restart] Tự khởi chạy lại tiến trình mới: {' '.join(cmd)}", flush=True)
+            subprocess.Popen(cmd, cwd=os.getcwd(), close_fds=True)
+        except Exception as exc:
+            print(f"\n❌ [Worker Restart] Lỗi respawn: {exc}", flush=True)
+        time.sleep(0.25)
+        os._exit(0)
+
+    threading.Thread(target=_do_restart, daemon=False, name="WorkerRestartThread").start()
+    return {
+        "success": True,
+        "restarting": True,
+        "old_pid": old_pid,
+        "mode": mode,
+        "message": "Đang khởi động lại Windows AdsPower Worker...",
+    }
 
 
 def _get_profile_lock(adspower_id: str) -> threading.Lock:
@@ -173,6 +264,24 @@ def _run_worker_task(task_id: str, payload: dict):
         except Exception:
             pass
 
+    if not adspower_id and brand_name:
+        try:
+            import requests as _req
+            target_nm = str(brand_name).strip().lower()
+            for p_ads in _fast_listening_adspower_ports():
+                try:
+                    rj = _req.get(f"http://127.0.0.1:{p_ads}/api/v1/user/list", params={"page": 1, "page_size": 50}, timeout=2).json()
+                    for u in ((rj.get("data") or {}).get("list") or []):
+                        if str(u.get("name") or "").strip().lower() == target_nm and u.get("user_id"):
+                            adspower_id = str(u["user_id"]).strip()
+                            break
+                    if adspower_id:
+                        break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
     if task_id in WORKER_CANCELLED:
         _cleanup_task_dir(remote_task_dir)
         with TASKS_LOCK:
@@ -181,12 +290,20 @@ def _run_worker_task(task_id: str, payload: dict):
         log("🛑 Tác vụ đã bị hủy trước khi chạy.")
         return
 
+    req_max_conc = payload.get("max_concurrent_profiles")
+    if req_max_conc is not None:
+        try:
+            ADSPOWER_SEMAPHORE.set_limit(int(req_max_conc))
+        except Exception:
+            pass
+
+    cur_limit = ADSPOWER_SEMAPHORE.get_limit()
     with TASKS_LOCK:
         task["status"] = "RUNNING"
         task["progress"] = 18
-        task["progress_detail"] = "Đang khởi chạy AdsPower song song trên Windows..."
+        task["progress_detail"] = f"Đang xếp hàng cuốn chiếu AdsPower Windows (tối đa {cur_limit} profile cùng lúc)..."
 
-    log(f"🚀 [Windows Worker] Bắt đầu chạy song song AdsPower cho '{brand_name}' (Profile: {adspower_id or 'mặc định'})...")
+    log(f"🚀 [Windows Worker] Xếp hàng cuốn chiếu AdsPower cho '{brand_name}' (Profile: {adspower_id or 'mặc định'} | Tối đa {cur_limit} profile/lượt)...")
 
     results = {}
     successful_platforms = []
@@ -205,7 +322,12 @@ def _run_worker_task(task_id: str, payload: dict):
 
         try:
             if not video_path or not os.path.exists(video_path):
-                raise FileNotFoundError(f"Không tìm thấy file video trên Windows: {video_path}")
+                raise FileNotFoundError(f"Không tìm thấy file video/ảnh trên Windows: {video_path}")
+
+            raw_media_paths = payload.get("media_paths") or []
+            media_paths = [p for p in raw_media_paths if p and os.path.exists(p)]
+            if not media_paths:
+                media_paths = [video_path]
 
             was_already_active = _check_profile_already_active(adspower_id)
             log(
@@ -241,7 +363,10 @@ def _run_worker_task(task_id: str, payload: dict):
                     expected_username=expected_usernames.get("instagram"),
                     schedule_time=schedule_time,
                     progress_cb=_manual_cb,
-                    auto_close=False
+                    auto_close=False,
+                    tags=youtube_tags,
+                    title_map=payload.get("title_map") if isinstance(payload.get("title_map"), dict) else None,
+                    caption_map=payload.get("caption_map") if isinstance(payload.get("caption_map"), dict) else None,
                 )
                 if isinstance(res_m, dict):
                     for sp in (res_m.get("platforms") or []):
@@ -281,15 +406,17 @@ def _run_worker_task(task_id: str, payload: dict):
                         log("▶️ [Windows TikTok] Đang mở TikTok Studio qua AdsPower Windows...")
                         try:
                             from tiktok_adspower_uploader import upload_tiktok_info_adspower
+                            tk_cap = (payload.get("caption_map") or {}).get("tiktok") or caption
                             res_tt = upload_tiktok_info_adspower(
                                 video_path=video_path,
                                 title=title,
-                                caption=caption,
+                                caption=tk_cap,
                                 tags=youtube_tags,
                                 adspower_id=adspower_id,
                                 brand_key=brand_key,
                                 log_cb=log,
-                                as_draft=tiktok_as_draft
+                                as_draft=tiktok_as_draft,
+                                media_paths=media_paths,
                             )
                             with res_lock:
                                 if res_tt and res_tt.get("success"):
@@ -321,6 +448,7 @@ def _run_worker_task(task_id: str, payload: dict):
                                 tags=youtube_tags,
                                 adspower_id=adspower_id,
                                 brand_key=brand_key,
+                                schedule_time=schedule_time,
                                 log_cb=log
                             )
                             with res_lock:
@@ -343,9 +471,10 @@ def _run_worker_task(task_id: str, payload: dict):
                         log("▶️ [Windows Threads] Đang đăng Threads Video qua AdsPower Windows (song song)...")
                         try:
                             from threads_adspower_uploader import upload_threads_info_adspower
+                            th_cap = (payload.get("caption_map") or {}).get("threads") or caption
                             res_th = upload_threads_info_adspower(
                                 video_path=video_path,
-                                caption=caption,
+                                caption=th_cap,
                                 comments=comments_map.get("threads", []),
                                 adspower_id=adspower_id,
                                 brand_key=brand_key,
@@ -353,7 +482,8 @@ def _run_worker_task(task_id: str, payload: dict):
                                 brand_name=brand_name,
                                 schedule_time=schedule_time,
                                 log_cb=log,
-                                tags=youtube_tags
+                                tags=youtube_tags,
+                                media_paths=media_paths,
                             )
                             with res_lock:
                                 if res_th and res_th.get("success"):
@@ -372,6 +502,70 @@ def _run_worker_task(task_id: str, payload: dict):
                                 results["Threads"] = f"Lỗi: {e_th}"
                             log(f"  ❌ Ngoại lệ Threads: {e_th}")
 
+                    elif plat == "youtube_community":
+                        log("▶️ [Windows YouTube Community] Đang đăng bài ảnh + link affiliate lên Tab Cộng đồng qua AdsPower Windows...")
+                        try:
+                            from youtube_community_adspower_uploader import upload_youtube_community_adspower
+                            yt_cap = (payload.get("caption_map") or {}).get("youtube_community") or caption
+                            res_ytc = upload_youtube_community_adspower(
+                                image_path=media_paths[0],
+                                image_paths=media_paths,
+                                caption=yt_cap,
+                                adspower_id=adspower_id,
+                                yt_handle=expected_usernames.get("youtube") or "",
+                                log_cb=log,
+                            )
+                            with res_lock:
+                                if res_ytc and res_ytc.get("success"):
+                                    yt_url = res_ytc.get("post_url") or "https://www.youtube.com/"
+                                    successful_platforms.append("youtube_community")
+                                    results["YouTube"] = yt_url
+                                    log(f"  ✅ YouTube Community (Windows AdsPower) thành công: {yt_url}")
+                                else:
+                                    err_m = (res_ytc or {}).get("error") or "Lỗi YouTube Community AdsPower"
+                                    failed_platforms.append("youtube_community")
+                                    results["YouTube"] = f"Thất bại: {err_m}"
+                                    log(f"  ❌ YouTube Community thất bại: {err_m}")
+                        except Exception as e_ytc:
+                            with res_lock:
+                                failed_platforms.append("youtube_community")
+                                results["YouTube"] = f"Lỗi: {e_ytc}"
+                            log(f"  ❌ Ngoại lệ YouTube Community: {e_ytc}")
+
+                    elif plat == "pinterest":
+                        log("▶️ [Windows Pinterest] Đang đăng Video Pin & gắn link ô 'Liên kết' qua AdsPower Windows...")
+                        try:
+                            from pinterest_adspower_uploader import upload_pinterest_info_adspower
+                            pin_cap = (payload.get("caption_map") or {}).get("pinterest") or caption
+                            # Pinterest chỉ đăng đúng 1 ảnh đầu tiên (media_paths[0])
+                            res_pin = upload_pinterest_info_adspower(
+                                video_path=media_paths[0],
+                                title=title,
+                                caption=pin_cap,
+                                comments=comments_map.get("pinterest", []),
+                                tags=youtube_tags,
+                                adspower_id=adspower_id,
+                                brand_key=brand_key,
+                                brand_name=brand_name,
+                                log_cb=log,
+                            )
+                            with res_lock:
+                                if res_pin and res_pin.get("success"):
+                                    pin_url = res_pin.get("pin_url") or "https://www.pinterest.com/"
+                                    successful_platforms.append("pinterest")
+                                    results["Pinterest"] = pin_url
+                                    log(f"  ✅ Pinterest (Windows AdsPower) thành công: {pin_url}")
+                                else:
+                                    err_m = (res_pin or {}).get("error") or "Lỗi Pinterest AdsPower"
+                                    failed_platforms.append("pinterest")
+                                    results["Pinterest"] = f"Thất bại: {err_m}"
+                                    log(f"  ❌ Pinterest thất bại: {err_m}")
+                        except Exception as e_pin:
+                            with res_lock:
+                                failed_platforms.append("pinterest")
+                                results["Pinterest"] = f"Lỗi: {e_pin}"
+                            log(f"  ❌ Ngoại lệ Pinterest: {e_pin}")
+
                     elif plat in ("instagram", "facebook", "youtube"):
                         log(f"▶️ [Windows {plat.upper()}] Đang đăng qua AdsPower Windows (song song)...")
                         try:
@@ -385,18 +579,25 @@ def _run_worker_task(task_id: str, payload: dict):
                             plat_caption = (payload.get("caption_map") or {}).get(plat)
                             if plat_caption is None:
                                 plat_caption = caption
+                            # Khi hẹn giờ: YouTube/Facebook/Instagram không comment
+                            # (máy có thể tắt khi video được đăng thực sự)
+                            # Threads vẫn comment vì comment được gửi ngay lúc đăng
+                            plat_comments = [] if (schedule_time and plat in ("youtube", "facebook", "instagram")) else comments_map.get(plat, [])
                             res_p = poster.post_all(
                                 profile_id=adspower_id,
                                 video_path=video_path,
                                 title=title,
                                 caption=plat_caption,
                                 platforms=[plat],
-                                comments_map={plat: comments_map.get(plat, [])},
+                                comments_map={plat: plat_comments},
                                 privacy=privacy if plat == "youtube" else "public",
                                 expected_username=expected_usernames.get(plat) if plat == "instagram" else None,
-                                schedule_time=schedule_time if plat == "instagram" else None,
+                                schedule_time=schedule_time,
                                 progress_cb=_plat_cb,
-                                auto_close=False
+                                auto_close=False,
+                                media_paths=media_paths,
+                                tags=youtube_tags,
+                                title_map=payload.get("title_map") if isinstance(payload.get("title_map"), dict) else None,
                             )
                             with res_lock:
                                 if res_p and res_p.get("success"):
@@ -420,17 +621,12 @@ def _run_worker_task(task_id: str, payload: dict):
                         with TASKS_LOCK:
                             task["progress"] = min(96, 22 + int((done_p / total_p) * 74))
 
-                if len(platforms) == 1:
-                    _run_single_platform(0, platforms[0])
-                else:
-                    # Khởi chạy tất cả nền tảng AdsPower của kênh song song cùng lúc
-                    plat_threads = []
-                    for idx, p in enumerate(platforms):
-                        th = threading.Thread(target=_run_single_platform, args=(idx, p), daemon=True)
-                        th.start()
-                        plat_threads.append(th)
-                    for th in plat_threads:
-                        th.join()
+                # Chạy TUẦN TỰ từng nền tảng bên trong cùng 1 Profile (chống 100% đóng băng tab ngầm & tranh focus bàn phím/chuột CDP!)
+                # Giữa các Profile khác nhau vẫn chạy song song cuốn chiếu theo giới hạn max_concurrent_profiles.
+                for idx, p in enumerate(platforms):
+                    if task_id in WORKER_CANCELLED:
+                        break
+                    _run_single_platform(0, p)
 
                 if task_id in WORKER_CANCELLED:
                     with TASKS_LOCK:
@@ -447,14 +643,7 @@ def _run_worker_task(task_id: str, payload: dict):
                 if p not in successful_platforms and p not in failed_platforms:
                     failed_platforms.append(p)
         finally:
-            # Chi dong browser profile neu Worker tu khoi chay moi tu trang thai dong va khong can giu tab thu cong
-            if adspower_id and not was_already_active and not keep_browser_open:
-                try:
-                    from tiktok_adspower_uploader import stop_adspower_browser
-                    stop_adspower_browser(adspower_id, log_cb=log)
-                except Exception:
-                    pass
-
+            # Giữ nguyên trình duyệt AdsPower và toàn bộ các tab đăng video (không tự động đóng tab/profile)
             # Don dep thu muc video tam sau khi hoan tat
             _cleanup_task_dir(remote_task_dir)
 
@@ -506,10 +695,21 @@ class WindowsWorkerHandler(BaseHTTPRequestHandler):
                 "machine": "windows",
                 "os": sys.platform,
                 "status": "online",
+                "pid": os.getpid(),
+                "supports_restart": True,
+                "auto_restart_loop": os.environ.get("WORKER_AUTO_RESTART_LOOP") == "1",
                 "adspower_ports_online": active_ports,
                 "time": time.time(),
                 "note": "Lightweight Windows AdsPower Worker (No Web Dashboard)"
             })
+            return
+
+        if path == "/api/worker_list_adspower_profiles":
+            try:
+                from remote_bridge import list_live_adspower_profiles
+                self._send_json(200, list_live_adspower_profiles())
+            except Exception as e:
+                self._send_json(500, {"success": False, "message": str(e)})
             return
 
         if path.startswith("/api/task_status/") or path.startswith("/api/worker_task_status/"):
@@ -550,6 +750,27 @@ class WindowsWorkerHandler(BaseHTTPRequestHandler):
                 payload = self._read_json_body()
                 from remote_bridge import open_adspower_urls_by_profile
                 res = open_adspower_urls_by_profile(payload.get("items") or [])
+                self._send_json(200, res)
+            except Exception as e:
+                self._send_json(500, {"success": False, "message": str(e)})
+            return
+
+        if path == "/api/worker_settings":
+            try:
+                payload = self._read_json_body()
+                if payload.get("max_concurrent_profiles") is not None:
+                    ADSPOWER_SEMAPHORE.set_limit(int(payload["max_concurrent_profiles"]))
+                self._send_json(200, {
+                    "success": True,
+                    "max_concurrent_profiles": ADSPOWER_SEMAPHORE.get_limit(),
+                })
+            except Exception as e:
+                self._send_json(500, {"success": False, "message": str(e)})
+            return
+
+        if path == "/api/worker_restart":
+            try:
+                res = _schedule_worker_restart()
                 self._send_json(200, res)
             except Exception as e:
                 self._send_json(500, {"success": False, "message": str(e)})
@@ -680,11 +901,13 @@ def main():
     parser.add_argument("--port", type=int, default=5000)
     args = parser.parse_args()
 
+    global _ACTIVE_HTTP_SERVER
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((args.host, args.port), WindowsWorkerHandler)
+    _ACTIVE_HTTP_SERVER = server
     print("=" * 65, flush=True)
     print(f"  WINDOWS ADSPOWER WORKER (LIGHTWEIGHT - NO WEB UI)", flush=True)
-    print(f"  Listening: http://{args.host}:{args.port}", flush=True)
+    print(f"  PID: {os.getpid()} | Listening: http://{args.host}:{args.port}", flush=True)
     print(f"  Temp Uploads Dir: {REMOTE_UPLOADS_ROOT}", flush=True)
     print("=" * 65, flush=True)
     try:
@@ -706,6 +929,9 @@ def register_worker_routes(app):
             "machine": "windows" if sys.platform == "win32" else sys.platform,
             "os": sys.platform,
             "status": "online",
+            "pid": os.getpid(),
+            "supports_restart": True,
+            "auto_restart_loop": os.environ.get("WORKER_AUTO_RESTART_LOOP") == "1",
             "adspower_ports_online": _fast_listening_adspower_ports(),
             "time": time.time(),
             "note": "Windows AdsPower Worker (Embedded in port 5000 Dashboard)"
@@ -814,6 +1040,21 @@ def register_worker_routes(app):
             from remote_bridge import open_adspower_urls_by_profile
             res = open_adspower_urls_by_profile(payload.get("items") or [])
             return jsonify(res)
+        except Exception as e:
+            return jsonify({"success": False, "message": str(e)}), 500
+
+    @app.route("/api/worker_list_adspower_profiles", methods=["GET"])
+    def worker_list_adspower_profiles():
+        try:
+            from remote_bridge import list_live_adspower_profiles
+            return jsonify(list_live_adspower_profiles())
+        except Exception as e:
+            return jsonify({"success": False, "message": str(e)}), 500
+
+    @app.route("/api/worker_restart", methods=["POST"])
+    def worker_restart():
+        try:
+            return jsonify(_schedule_worker_restart())
         except Exception as e:
             return jsonify({"success": False, "message": str(e)}), 500
 

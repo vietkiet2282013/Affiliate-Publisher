@@ -27,12 +27,44 @@ SCRATCH_DIR = os.path.join(os.path.dirname(__file__), "scratch")
 os.makedirs(SCRATCH_DIR, exist_ok=True)
 
 
-def _run_chrome_js(js_code: str, target_url_match: str, exclude_match: str = "") -> str:
+def _wait_chrome_tab_loaded(target_url_match: str, max_wait: float = 14.0, exclude_match: str = "") -> bool:
+    """
+    Chờ tab Google Chrome khớp URL tải xong (loading = false) TRƯỚC KHI chạy JavaScript.
+    Tuyệt đối tránh gọi `execute t javascript` khi tab đang `loading = true` (gây treo 30s trên macOS Chrome!).
+    """
+    ex_clause = f'and not ((URL of t) contains "{exclude_match}")' if exclude_match else ""
+    as_check = "\n".join([
+        'tell application "Google Chrome"',
+        '    repeat with w in windows',
+        '        repeat with t in tabs of w',
+        f'            if (URL of t) contains "{target_url_match}" {ex_clause} then',
+        '                return (loading of t as text)',
+        '            end if',
+        '        end repeat',
+        '    end repeat',
+        '    return "not_found"',
+        'end tell',
+    ])
+    t0 = time.time()
+    while time.time() - t0 < max_wait:
+        try:
+            res = subprocess.run(["osascript", "-e", as_check], capture_output=True, text=True, timeout=6)
+            out = (res.stdout or "").strip().lower()
+            if out == "false":
+                return True
+        except Exception:
+            pass
+        time.sleep(0.6)
+    return False
+
+
+def _run_chrome_js(js_code: str, target_url_match: str, exclude_match: str = "", timeout: int = 15) -> str:
     """
     Thực thi mã JavaScript trên tab Google Chrome phù hợp thông qua file tạm scratch
     để tránh lỗi escape ký tự đặc biệt của AppleScript.
+    Kiểm tra `not (loading of t)` trước khi chạy JS để không bao giờ treo AppleScript 30s.
     """
-    scratch_file = os.path.join(SCRATCH_DIR, f"tmp_{int(time.time()*1000)}.js")
+    scratch_file = os.path.join(SCRATCH_DIR, f"tmp_{int(time.time()*1000)}_{os.getpid()}.js")
     try:
         with open(scratch_file, "w", encoding="utf-8") as f:
             f.write(js_code)
@@ -43,6 +75,7 @@ def _run_chrome_js(js_code: str, target_url_match: str, exclude_match: str = "")
             '    repeat with w in windows',
             '        repeat with t in tabs of w',
             f'            if (URL of t) contains "{target_url_match}" {ex_clause} then',
+            '                if (loading of t) is true then return "LOADING"',
             f'                set js to (do shell script "cat \'{scratch_file}\'")',
             '                return (execute t javascript js)',
             '            end if',
@@ -52,7 +85,7 @@ def _run_chrome_js(js_code: str, target_url_match: str, exclude_match: str = "")
             'end tell'
         ]
         as_cmd = "\n".join(as_lines)
-        res = subprocess.run(["osascript", "-e", as_cmd], capture_output=True, text=True, timeout=30)
+        res = subprocess.run(["osascript", "-e", as_cmd], capture_output=True, text=True, timeout=timeout)
         if res.returncode != 0 and res.stderr:
             err_txt = res.stderr.strip()
             print(f"⚠️ _run_chrome_js osascript error (rc={res.returncode}): {err_txt}")
@@ -72,66 +105,159 @@ def _run_chrome_js(js_code: str, target_url_match: str, exclude_match: str = "")
 # =============================================================================
 # 1. TÌM KIẾM SẢN PHẨM PHÙ HỢP TRÊN SHOPEE QUA GOOGLE CHROME
 # =============================================================================
+def _load_category_helpers():
+    """Nạp detect_product_category & token helpers từ link_tracker_sync (nếu có)."""
+    parent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if parent_dir not in sys.path:
+        sys.path.append(parent_dir)
+    try:
+        from link_tracker_sync import (
+            detect_product_category,
+            clean_accented_tokens,
+            clean_match_tokens,
+        )
+        return detect_product_category, clean_accented_tokens, clean_match_tokens
+    except Exception:
+        return None, None, None
+
+
 def clean_shopee_search_query(raw_query: str) -> str:
     """
-    Làm sạch từ khóa tìm kiếm: loại bỏ các từ dư thừa như 'bộ sưu tập', 'review', 'sản phẩm', ...
+    Làm sạch từ khóa tìm kiếm: tách dấu '/', loại bỏ ký tự Trung Quốc & từ dư thừa,
     giữ lại các danh từ/tính từ cốt lõi để Shopee tìm kiếm chuẩn xác nhất.
     """
     if not raw_query:
         return ""
-    q = raw_query.strip()
+    q = str(raw_query).strip()
+    # Nếu có dấu '/' (vd: 'Áo sưởi điện / Áo gile sưởi ấm điện') -> ưu tiên vế đầu tiên rõ ràng nhất
+    if "/" in q:
+        parts = [p.strip() for p in q.split("/") if p.strip()]
+        if parts:
+            q = parts[0]
+    # Bỏ ký tự chữ Hán (CJK) nếu AI trả nhầm tiếng Trung
+    q = re.sub(r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+', ' ', q)
     # Loại bỏ ký tự đặc biệt, emoji, dấu câu
     q = re.sub(r'[\#\*\@\$\%\^\&\+\=\<\>\{\}\[\]\(\)\|\:\;\!\?\"\'\~\,\.\-]+', ' ', q)
     stop_words = [
         "bộ sưu tập", "bo suu tap", "sản phẩm", "san pham", "review",
         "gợi ý", "goi y", "top các", "top", "siêu phẩm", "cực phẩm",
         "chia sẻ", "đánh giá", "hướng dẫn", "cách dùng", "dành cho",
-        "thích hợp", "phù hợp", "chính hãng", "hot trend", "mẫu mới", "giá rẻ"
+        "thích hợp", "phù hợp", "chính hãng", "hot trend", "mẫu mới", "giá rẻ",
+        "thương hiệu", "tăng chiều cao", "siêu hot", "cực đỉnh"
     ]
     for sw in stop_words:
         pattern = re.compile(r'\b' + re.escape(sw) + r'\b', re.IGNORECASE)
         q = pattern.sub(' ', q)
     q = ' '.join(q.split())
     words = q.split()
-    if len(words) > 7:
-        q = ' '.join(words[:7])
+    if len(words) > 6:
+        q = ' '.join(words[:6])
     return q
+
+
+def _build_search_query_variants(raw_query: str, extra_queries: Optional[List[str]] = None) -> List[str]:
+    """Tạo danh sách từ khóa thử tuần tự (từ cụ thể -> rút gọn 3-4 từ cốt lõi) nếu query đầu không ra kết quả."""
+    variants = []
+    seen = set()
+
+    def _add(s: str):
+        c = clean_shopee_search_query(s)
+        if c and len(c) >= 2 and c.lower() not in seen:
+            seen.add(c.lower())
+            variants.append(c)
+
+    _add(raw_query)
+    # Nếu raw_query có dấu '/', thêm luôn vế thứ 2 làm biến thể dự phòng
+    if raw_query and "/" in raw_query:
+        for part in raw_query.split("/")[1:]:
+            _add(part)
+    # Biến thể rút gọn 3-4 từ đầu (tránh từ khóa quá dài kiểu 'Túi 10kg sữa chua nguyên vị thương' không ra SP)
+    base_clean = clean_shopee_search_query(raw_query)
+    words = base_clean.split()
+    if len(words) >= 5:
+        _add(" ".join(words[:4]))
+    if len(words) >= 4:
+        # Bỏ các từ chỉ dung tích/khối lượng kiểu 'túi', '10kg', 'hộp', 'chai' ở đầu nếu có
+        trimmed = [w for w in words if not re.match(r'^\d+(kg|g|ml|l|cm|mm|m|pcs|ea)?$', w.lower()) and w.lower() not in {"túi", "hộp", "chai", "gói", "bịch", "lọ", "cặp", "đôi"}]
+        if trimmed and " ".join(trimmed).lower() != base_clean.lower():
+            _add(" ".join(trimmed[:4]))
+
+    for eq in (extra_queries or []):
+        _add(eq)
+
+    return variants[:4]
 
 
 def compute_relevance_score(query: str, product_title: str) -> float:
     """
-    Tính điểm phù hợp (0.0 -> 1.0) giữa từ khóa tìm kiếm và tiêu đề sản phẩm được cào về.
-    Nếu không có từ khóa nào khớp (ví dụ tìm đồ ngủ mà ra máy lọc không khí), điểm = 0.
+    Tính điểm phù hợp (0.0 -> 1.0) giữa từ khóa tìm kiếm và tiêu đề sản phẩm Shopee.
+    Áp dụng Category Guard + khớp từ khóa có dấu tiếng Việt để TUYỆT ĐỐI không nhận sản phẩm lạc đề!
     """
     if not query or not product_title:
         return 0.0
 
-    def normalize_text(text: str) -> List[str]:
-        t = text.lower()
-        t = re.sub(r'[^\w\s]', ' ', t)
-        return [w for w in t.split() if len(w) > 1]
+    detect_cat, clean_acc_fn, clean_noacc_fn = _load_category_helpers()
 
-    q_words = set(normalize_text(query))
-    t_words = set(normalize_text(product_title))
+    # 1. Category Guard nghiêm ngặt
+    q_cat = detect_cat(query) if detect_cat else None
+    t_cat = detect_cat(product_title) if detect_cat else None
+    if q_cat and t_cat and q_cat != t_cat:
+        return 0.0
+    # Nếu query thuộc danh mục rõ ràng (vd tai_nghe, flycam_drone) mà sản phẩm Shopee không thuộc danh mục đó -> loại ngay!
+    if q_cat and not t_cat:
+        return 0.0
 
-    common_stopwords = {"cho", "và", "các", "những", "của", "được", "trong", "với", "là", "có", "mặc", "nhà"}
-    q_meaningful = q_words - common_stopwords
-    if not q_meaningful:
-        q_meaningful = q_words
+    if clean_acc_fn and clean_noacc_fn:
+        q_acc = clean_acc_fn(query)
+        t_acc = clean_acc_fn(product_title)
+        q_noacc = clean_noacc_fn(query)
+        t_noacc = clean_noacc_fn(product_title)
+    else:
+        def _toks(s):
+            t = re.sub(r'[^\w\s]', ' ', s.lower(), flags=re.UNICODE)
+            sw = {"cho", "và", "các", "những", "của", "được", "trong", "với", "là", "có", "không", "tại", "ở", "mặc", "nhà", "bộ", "nam", "nữ"}
+            return set(w for w in t.split() if len(w) > 1 and w not in sw)
+        q_acc = _toks(query)
+        t_acc = _toks(product_title)
+        q_noacc = q_acc
+        t_noacc = t_acc
 
-    matched = set()
-    for qw in q_meaningful:
-        if qw in t_words:
-            matched.add(qw)
-        elif qw == 'pyjama' and any('pijama' in tw for tw in t_words):
-            matched.add(qw)
-        elif qw == 'pijama' and any('pyjama' in tw for tw in t_words):
-            matched.add(qw)
-        elif qw == 'đồ' and any('bộ' in tw for tw in t_words):
-            matched.add(qw)
+    if not q_noacc:
+        return 0.0
 
-    score = len(matched) / len(q_meaningful) if q_meaningful else 0.0
-    return score
+    # Mở rộng vài từ đồng nghĩa phổ biến trên Shopee
+    syn_pairs = [("pyjama", "pijama"), ("sốt", "xốt"), ("sot", "xot"), ("dép", "sandal")]
+    for a, b in syn_pairs:
+        if a in q_acc and b in t_acc:
+            t_acc = t_acc | {a}
+        elif b in q_acc and a in t_acc:
+            t_acc = t_acc | {b}
+        if a in q_noacc and b in t_noacc:
+            t_noacc = t_noacc | {a}
+        elif b in q_noacc and a in t_noacc:
+            t_noacc = t_noacc | {b}
+
+    q_has_accents = any(ord(c) > 127 for c in query)
+    t_has_accents = any(ord(c) > 127 for c in product_title)
+
+    matched_acc = q_acc.intersection(t_acc)
+    matched_noacc = q_noacc.intersection(t_noacc)
+
+    # Nếu cả query và title đều có dấu tiếng Việt -> yêu cầu phải trùng ít nhất 1 từ cốt lõi KỂ CẢ DẤU
+    if q_has_accents and t_has_accents:
+        if not matched_acc:
+            return 0.0
+        base_score = len(matched_acc) / max(len(q_acc), 1)
+    else:
+        if not matched_noacc:
+            return 0.0
+        base_score = len(matched_noacc) / max(len(q_noacc), 1)
+
+    # Nếu cùng danh mục chính xác -> thưởng nhẹ để ưu tiên sản phẩm đúng chủng loại
+    if q_cat and t_cat and q_cat == t_cat:
+        base_score = min(1.0, max(base_score, 0.55))
+
+    return float(base_score)
 
 
 def close_shopee_search_tabs_via_chrome(token_match: str = "") -> int:
@@ -176,31 +302,15 @@ def close_shopee_search_tabs_via_chrome(token_match: str = "") -> int:
         return 0
 
 
-def search_shopee_products_via_chrome(
-    query: str,
+def _search_single_shopee_query_via_chrome(
+    clean_q: str,
     max_items: int = 3,
-    log_cb=None
+    log=print,
 ) -> List[Dict[str, Any]]:
-    """
-    Tự động tìm kiếm sản phẩm theo tên trên Shopee chạy 100% NGẦM (offscreen window)
-    trên Chrome, không bao giờ chiếm màn hình, không mở tab trên cửa sổ người dùng đang xem (YouTube, v.v.),
-    sắp xếp theo lượt bán (sortBy=sales) và trích xuất tối đa max_items sản phẩm phù hợp.
-    Có đối soát điểm liên quan (relevance score) để chống nhầm lẫn danh mục sản phẩm.
-    """
-    def log(msg):
-        if log_cb:
-            log_cb(msg)
-        else:
-            print(f"[Shopee Search] {msg}")
-
+    """Thực thi 1 lượt tìm kiếm Shopee chạy ngầm cho từ khóa đã làm sạch."""
     # Đóng mọi tab Shopee tìm kiếm cũ để tránh xung đột DOM
     close_shopee_search_tabs_via_chrome()
-    time.sleep(0.3)
-
-    clean_q = clean_shopee_search_query(query)
-    if not clean_q:
-        log("⚠️ Từ khóa tìm kiếm rỗng!")
-        return []
+    time.sleep(0.25)
 
     token = f"srch_{int(time.time()*1000)}"
     encoded_q = urllib.parse.quote(clean_q)
@@ -208,16 +318,24 @@ def search_shopee_products_via_chrome(
 
     log(f"🔍 Đang tìm sản phẩm trên Shopee (chạy ngầm): '{clean_q}'...")
 
-    # Mở cửa sổ NGẦM (offscreen bounds 4000, 4000) trên Google Chrome để không chiếm màn hình và không làm phiền người dùng
+    # Mở cửa sổ NGẦM đặt ở góc dưới-phải và đẩy xuống dưới cùng (set index to count of windows)
+    # để không bao giờ che màn hình người dùng mà Chrome macOS vẫn render React SPA bình thường
     nav_script = f'''
     tell application "Google Chrome"
-        set bgWin to make new window with properties {{bounds:{{4000, 4000, 4800, 4800}}}}
+        set bgWin to make new window with properties {{bounds:{{2000, 1250, 3280, 2150}}}}
         set URL of active tab of bgWin to "{search_url}"
+        try
+            set index of bgWin to (count of windows)
+        end try
     end tell
     '''
-    subprocess.run(["osascript", "-e", nav_script], capture_output=True, text=True)
+    subprocess.run(["osascript", "-e", nav_script], capture_output=True, text=True, timeout=10)
 
-    # JavaScript trích xuất danh sách link, tiêu đề & ảnh sản phẩm từ DOM
+    # CHỜ TAB TẢI XONG (loading = false) TRƯỚC KHI CHẠY JS — CHỐNG TREO 30s!
+    _wait_chrome_tab_loaded(token, max_wait=12.0)
+    time.sleep(1.0)
+
+    # JavaScript siêu nhẹ trích xuất link, tiêu đề & ảnh (CHỈ dùng textContent/alt, TUYỆT ĐỐI KHÔNG dùng innerText gây layout reflow treo Chrome!)
     js_extract = r'''(function() {
         try {
             var aTags = document.querySelectorAll('a');
@@ -227,32 +345,27 @@ def search_shopee_products_via_chrome(
                 var h = (aTags[i].href || '').split('?')[0];
                 if (h.indexOf('-i.') !== -1 && !seen[h]) {
                     seen[h] = true;
-                    var img = aTags[i].querySelector('img');
-                    var title = (img && img.alt) ? img.alt : '';
-                    if (!title) {
-                        var innerDiv = aTags[i].querySelector('div');
-                        title = innerDiv ? (innerDiv.innerText || '') : '';
-                    }
-                    title = title.replace(/[\r\n\t]+/g, ' ').trim();
+                    var imgs = aTags[i].querySelectorAll('img');
+                    var title = '';
                     var imgSrc = '';
-                    if (img) {
-                        imgSrc = img.src || img.getAttribute('data-src') || '';
-                    }
-                    if (!imgSrc) {
-                        var parentImgs = aTags[i].querySelectorAll('img');
-                        for (var k = 0; k < parentImgs.length; k++) {
-                            var s = parentImgs[k].src || parentImgs[k].getAttribute('data-src') || '';
-                            if (s && s.indexOf('susercontent.com') !== -1 && s.indexOf('overlay') === -1 && s.indexOf('frame') === -1) {
-                                imgSrc = s;
-                                break;
-                            }
+                    for (var k = 0; k < imgs.length; k++) {
+                        if (!title && imgs[k].alt && imgs[k].alt.trim().length > 3) {
+                            title = imgs[k].alt.trim();
+                        }
+                        var s = imgs[k].src || imgs[k].getAttribute('data-src') || '';
+                        if (!imgSrc && s && s.indexOf('susercontent.com') !== -1 && s.indexOf('overlay') === -1 && s.indexOf('frame') === -1) {
+                            imgSrc = s;
                         }
                     }
+                    if (!title) {
+                        title = (aTags[i].textContent || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 140);
+                    }
+                    title = title.replace(/[\r\n\t]+/g, ' ').trim();
                     if (title) {
                         items.push(h + ':::' + title + ':::' + imgSrc);
                     }
                 }
-                if (items.length >= 10) break;
+                if (items.length >= 12) break;
             }
             return items.join(';;;');
         } catch(e) {
@@ -260,11 +373,16 @@ def search_shopee_products_via_chrome(
         }
     })()'''
 
-    # Chờ Shopee tải trang và render danh sách sản phẩm với polling tối đa 14s
+    # Chờ React render danh sách sản phẩm (tối đa 16s sau khi trang đã load)
     start_poll = time.time()
     candidates = []
-    while time.time() - start_poll < 14:
-        raw_output = _run_chrome_js(js_extract, token)
+    poll_round = 0
+    while time.time() - start_poll < 16.0:
+        poll_round += 1
+        raw_output = _run_chrome_js(js_extract, token, timeout=12)
+        if raw_output == "LOADING":
+            time.sleep(1.0)
+            continue
         if raw_output and raw_output != "not_found" and not raw_output.startswith("ERR:"):
             entries = [e.strip() for e in raw_output.split(";;;") if e.strip()]
             cand_list = []
@@ -278,9 +396,11 @@ def search_shopee_products_via_chrome(
                 elif entry.startswith("http"):
                     cand_list.append({"url": entry.strip(), "title": clean_q, "image_url": ""})
 
-            if cand_list:
+            if len(cand_list) >= max(max_items, 3) or (cand_list and poll_round >= 4):
                 candidates = cand_list
                 break
+            elif cand_list:
+                candidates = cand_list
         time.sleep(1.2)
 
     # Đóng tab/cửa sổ tìm kiếm Shopee ngầm ngay lập tức sau khi cào xong
@@ -290,7 +410,7 @@ def search_shopee_products_via_chrome(
         log(f"⚠️ Không tải được sản phẩm từ Shopee cho từ khóa '{clean_q}'.")
         return []
 
-    # Đối soát điểm liên quan (Relevance Scoring)
+    # Đối soát điểm liên quan (Relevance Scoring + Category Guard)
     scored_items = []
     for cand in candidates:
         score = compute_relevance_score(clean_q, cand["title"])
@@ -301,16 +421,14 @@ def search_shopee_products_via_chrome(
             "score": score
         })
 
-    # Lọc những sản phẩm thực sự phù hợp (score >= 0.12 hoặc score > 0 nếu ít từ khóa)
-    valid_items = [it for it in scored_items if it["score"] >= 0.12]
-    if not valid_items:
-        valid_items = [it for it in scored_items if it["score"] > 0.0]
+    # CHỈ CHẤP NHẬN sản phẩm thực sự khớp (score >= 0.35), TUYỆT ĐỐI không nhận ứng viên lạc đề!
+    valid_items = [it for it in scored_items if it["score"] >= 0.35]
 
     if not valid_items:
-        log(f"⚠️ Không có sản phẩm nào khớp danh mục '{clean_q}'. Bỏ qua ứng viên sai khác hoàn toàn (score = 0).")
+        log(f"⚠️ Không có sản phẩm nào khớp chuẩn xác danh mục '{clean_q}' (đã loại toàn bộ {len(scored_items)} kết quả lạc đề).")
         return []
 
-    # Sắp xếp theo điểm liên quan giảm dần và chọn tối đa max_items
+    # Sắp xếp theo điểm liên quan giảm dần và chọn tối đa max_items (<= 3)
     valid_items.sort(key=lambda x: x["score"], reverse=True)
     result_items = valid_items[:max_items]
 
@@ -334,23 +452,60 @@ def search_shopee_products_via_chrome(
     return result_items
 
 
+def search_shopee_products_via_chrome(
+    query: str,
+    max_items: int = 3,
+    log_cb=None,
+    fallback_queries: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Tự động tìm kiếm sản phẩm theo tên trên Shopee chạy 100% NGẦM (offscreen window)
+    trên Chrome, giới hạn nghiêm ngặt tối đa 3 sản phẩm (max_items <= 3),
+    có Category Guard + thử tự động biến thể từ khóa ngắn hơn nếu từ khóa gốc quá dài.
+    """
+    def log(msg):
+        if log_cb:
+            log_cb(msg)
+        else:
+            print(f"[Shopee Search] {msg}")
+
+    max_items = max(1, min(int(max_items or 3), 3))
+    variants = _build_search_query_variants(query, extra_queries=fallback_queries)
+    if not variants:
+        log("⚠️ Từ khóa tìm kiếm rỗng hoặc không hợp lệ (ví dụ toàn ký tự ngoại lai)!")
+        return []
+
+    for idx, q_var in enumerate(variants):
+        if idx > 0:
+            log(f"🔄 Thử biến thể từ khóa dự phòng ({idx + 1}/{len(variants)}): '{q_var}'...")
+        items = _search_single_shopee_query_via_chrome(q_var, max_items=max_items, log=log)
+        if items:
+            return items[:max_items]
+
+    return []
+
 
 # =============================================================================
 # 2. UPLOAD FILE MASTER LÊN SHOPEE AFFILIATE & TẢI CSV VỀ
 # =============================================================================
+def _extract_task_id_from_url(url: str) -> str:
+    m = re.search(r'task_id=(\d+)', str(url or ''))
+    return m.group(1) if m else ""
+
+
 def upload_master_and_download_csv_via_chrome(
     master_xlsx_path: str,
     batch_dir: str,
     log_cb=None
 ) -> Optional[str]:
     """
-    1. Mở trang https://affiliate.shopee.vn/offer/custom_link
-    2. Bấm tab 'Đăng tải file Excel để Chuyển đổi Liên kết'
-    3. Đẩy file Master_Batch_Custom_Links.xlsx lên hệ thống qua DataTransfer
-    4. Chuyển sang https://affiliate.shopee.vn/export_management
-    5. Chờ hoàn tất xuất bản (status "Đã tạo") và lấy URL download
-    6. Tải trực tiếp nội dung CSV qua phiên Chrome và lưu vào đúng batch_dir
-    7. Trả về đường dẫn file CSV hoàn chỉnh
+    1. Chụp nhanh task_id mới nhất hiện có trên /export_management (CHỐNG TẢI NHẦM FILE CŨ!)
+    2. Mở trang https://affiliate.shopee.vn/offer/custom_link & chờ tải xong (loading=false)
+    3. Bấm tab 'Đăng tải file Excel để Chuyển đổi Liên kết' và CHỜ ô <input type="file"> render xong
+    4. Đẩy file Master_Batch_Custom_Links.xlsx lên hệ thống qua DataTransfer — BẮT BUỘC xác nhận SUCCESS!
+    5. Chuyển sang https://affiliate.shopee.vn/export_management
+    6. CHỈ tải tác vụ có task_id MỚI HOÀN TOÀN (khác task_id cũ) và đã chuyển trạng thái 'Đã tạo'
+    7. Tải trực tiếp nội dung CSV qua phiên Chrome và lưu vào đúng batch_dir
     """
     def log(msg):
         if log_cb:
@@ -371,42 +526,89 @@ def upload_master_and_download_csv_via_chrome(
     log(f"🚀 Bắt đầu tự động chuyển đổi file Master lên Shopee Affiliate...")
     log(f"📁 File Master: {file_name} ({len(file_bytes) / 1024:.1f} KB)")
 
-    # Bước A: Điều hướng tab Shopee Affiliate tới https://affiliate.shopee.vn/offer/custom_link
-    nav_custom_link = '''
-    tell application "Google Chrome"
-        set foundTab to false
-        repeat with w in windows
-            repeat with t in tabs of w
-                if (URL of t) contains "affiliate.shopee.vn" then
-                    set URL of t to "https://affiliate.shopee.vn/offer/custom_link"
-                    set foundTab to true
-                    exit repeat
-                end if
+    def _nav_affiliate_tab(target_url: str):
+        as_nav = f'''
+        tell application "Google Chrome"
+            set foundTab to false
+            repeat with w in windows
+                repeat with t in tabs of w
+                    if (URL of t) contains "affiliate.shopee.vn" then
+                        set URL of t to "{target_url}"
+                        set foundTab to true
+                        exit repeat
+                    end if
+                end repeat
+                if foundTab then exit repeat
             end repeat
-            if foundTab then exit repeat
-        end repeat
-        if not foundTab then
-            set bgWin to make new window with properties {bounds:{4000, 4000, 4800, 4800}}
-            set URL of active tab of bgWin to "https://affiliate.shopee.vn/offer/custom_link"
-        end if
-    end tell
-    '''
-    subprocess.run(["osascript", "-e", nav_custom_link], capture_output=True, text=True)
-    log("⏳ Đang mở trang Tạo Custom Link Shopee Affiliate...")
-    time.sleep(3.5)
+            if not foundTab then
+                set bgWin to make new window with properties {{bounds:{{2000, 1250, 3280, 2150}}}}
+                set URL of active tab of bgWin to "{target_url}"
+                try
+                    set index of bgWin to (count of windows)
+                end try
+            end if
+        end tell
+        '''
+        subprocess.run(["osascript", "-e", as_nav], capture_output=True, text=True, timeout=10)
 
-    # Bước B: Click tab "Đăng tải file Excel để Chuyển đổi Liên kết" và upload file
-    js_upload = f'''(function() {{
+    # Bước 0: Ghi nhận danh sách task_id CŨ trên export_management để TUYỆT ĐỐI không tải nhầm CSV đợt trước!
+    prev_task_ids = set()
+    prev_top_href = ""
+    js_snapshot_tasks = r'''(function() {
+        try {
+            var links = Array.from(document.querySelectorAll('a[href*="download"]')).map(a => a.href || '').filter(Boolean);
+            return JSON.stringify(links.slice(0, 10));
+        } catch(e) { return '[]'; }
+    })()'''
+    _nav_affiliate_tab("https://affiliate.shopee.vn/export_management")
+    _wait_chrome_tab_loaded("affiliate.shopee.vn/export_management", max_wait=10.0)
+    time.sleep(1.5)
+    snap_raw = _run_chrome_js(js_snapshot_tasks, "affiliate.shopee.vn/export_management", timeout=10)
+    try:
+        prev_links = json.loads(snap_raw) if snap_raw and snap_raw.startswith("[") else []
+        if prev_links:
+            prev_top_href = prev_links[0]
+            for pl in prev_links:
+                tid = _extract_task_id_from_url(pl)
+                if tid:
+                    prev_task_ids.add(tid)
+        if prev_task_ids:
+            log(f"🔒 [Chống tải nhầm file cũ] Đã ghi nhận task cũ mới nhất: task_id={_extract_task_id_from_url(prev_top_href)} (sẽ chỉ chấp nhận task MỚI hơn!).")
+    except Exception:
+        pass
+
+    # Bước A: Điều hướng tab Shopee Affiliate tới https://affiliate.shopee.vn/offer/custom_link
+    _nav_affiliate_tab("https://affiliate.shopee.vn/offer/custom_link")
+    log("⏳ Đang mở trang Tạo Custom Link Shopee Affiliate...")
+    _wait_chrome_tab_loaded("affiliate.shopee.vn/offer/custom_link", max_wait=14.0)
+    time.sleep(1.8)
+
+    # Bước B1: Click tab "Đăng tải file Excel để Chuyển đổi Liên kết" và CHỜ React render xong input[type="file"]
+    js_click_excel_tab = r'''(function() {
+        try {
+            var candidates = Array.from(document.querySelectorAll('[role="tab"], .ant-tabs-tab, li, div, span, a'));
+            for (var i = 0; i < candidates.length; i++) {
+                var tx = (candidates[i].innerText || '').trim();
+                if (tx === 'Đăng tải file Excel để Chuyển đổi Liên kết' || (tx.indexOf('Đăng tải file Excel') !== -1 && tx.length < 80)) {
+                    candidates[i].click();
+                    return 'CLICKED:' + tx;
+                }
+            }
+            return 'NO_TAB';
+        } catch(e) {
+            return 'ERR:' + e.message;
+        }
+    })()'''
+
+    js_check_input = r'''(function() {
+        var inp = document.querySelector('input[type="file"]');
+        return inp ? 'HAS_INPUT' : 'NO_INPUT';
+    })()'''
+
+    js_upload_file = f'''(function() {{
         try {{
-            var tabs = Array.from(document.querySelectorAll('li, div, span'));
-            var tabFound = false;
-            for (var i = 0; i < tabs.length; i++) {{
-                if ((tabs[i].innerText || '').trim() === 'Đăng tải file Excel để Chuyển đổi Liên kết') {{
-                    tabs[i].click();
-                    tabFound = true;
-                    break;
-                }}
-            }}
+            var inp = document.querySelector('input[type="file"]');
+            if (!inp) return 'ERR:no_input_file';
 
             var b64 = "{b64_content}";
             var binary = atob(b64);
@@ -419,11 +621,8 @@ def upload_master_and_download_csv_via_chrome(
 
             var dt = new DataTransfer();
             dt.items.add(file);
-
-            var inp = document.querySelector('input[type="file"]');
-            if (!inp) return 'ERR:no_input_file';
-
             inp.files = dt.files;
+            inp.dispatchEvent(new Event('input', {{ bubbles: true }}));
             inp.dispatchEvent(new Event('change', {{ bubbles: true }}));
             return 'SUCCESS:uploaded';
         }} catch(e) {{
@@ -431,63 +630,98 @@ def upload_master_and_download_csv_via_chrome(
         }}
     }})()'''
 
-    up_res = _run_chrome_js(js_upload, "affiliate.shopee.vn/offer/custom_link")
-    log(f"📤 Đã gửi file Master lên Shopee Affiliate: {up_res}")
+    up_res = ""
+    for attempt in range(2):
+        tab_click_res = _run_chrome_js(js_click_excel_tab, "affiliate.shopee.vn/offer/custom_link", timeout=12)
+        log(f"🖱️ [Lần {attempt + 1}] Chọn tab Excel Shopee Affiliate: {tab_click_res}")
 
-    # Chờ Shopee nhận file (4 giây)
-    time.sleep(4)
+        # Chờ React render <input type="file"> (tối đa 10s, tuyệt đối không gọi ngay lập tức!)
+        input_ready = False
+        t_inp = time.time()
+        while time.time() - t_inp < 10.0:
+            time.sleep(0.7)
+            chk = _run_chrome_js(js_check_input, "affiliate.shopee.vn/offer/custom_link", timeout=8)
+            if chk == "HAS_INPUT":
+                input_ready = True
+                break
+
+        if not input_ready:
+            log(f"⚠️ [Lần {attempt + 1}] Không tìm thấy ô input[type='file'] sau khi bấm tab Excel (có thể chưa đăng nhập Shopee Affiliate hoặc trang đổi giao diện).")
+            time.sleep(1.5)
+            continue
+
+        up_res = _run_chrome_js(js_upload_file, "affiliate.shopee.vn/offer/custom_link", timeout=15)
+        log(f"📤 [Lần {attempt + 1}] Đã gửi file Master lên Shopee Affiliate: {up_res}")
+        if up_res.startswith("SUCCESS:"):
+            break
+        time.sleep(1.5)
+
+    # CHẶN TUYỆT ĐỐI: Nếu upload KHÔNG thành công -> DỪNG NGAY, KHÔNG đi tải file cũ ở export_management!
+    if not up_res.startswith("SUCCESS:"):
+        log(f"❌ Gửi file Master lên Shopee Affiliate THẤT BẠI ({up_res or 'empty'}). Hủy tải CSV để tránh lấy nhầm file đợt cũ!")
+        return None
+
+    # Chờ Shopee tiếp nhận file & tạo tác vụ mới (5 giây)
+    time.sleep(5.0)
 
     # Bước C: Điều hướng tới https://affiliate.shopee.vn/export_management
     log("🔄 Đang chuyển sang màn hình Quản lý xuất dữ liệu (export_management)...")
-    nav_export = '''
-    tell application "Google Chrome"
-        repeat with w in windows
-            repeat with t in tabs of w
-                if (URL of t) contains "affiliate.shopee.vn" then
-                    set URL of t to "https://affiliate.shopee.vn/export_management"
-                    exit repeat
-                end if
-            end repeat
-        end repeat
-    end tell
-    '''
-    subprocess.run(["osascript", "-e", nav_export], capture_output=True, text=True)
-    time.sleep(3.5)
+    _nav_affiliate_tab("https://affiliate.shopee.vn/export_management")
+    _wait_chrome_tab_loaded("affiliate.shopee.vn/export_management", max_wait=12.0)
+    time.sleep(2.5)
 
-    # Bước D: Polling chờ tác vụ xuất file hoàn tất (status "Đã tạo" và có link download)
-    log("⏳ Đang chờ Shopee Affiliate tạo file CSV kết quả...")
+    # Bước D: Polling chờ tác vụ xuất file MỚI hoàn tất (task_id KHÁC hoàn toàn task cũ & status "Đã tạo")
+    log("⏳ Đang chờ Shopee Affiliate tạo file CSV kết quả MỚI...")
     download_url = None
     start_poll = time.time()
 
-    js_check_status = '''(function() {
+    js_check_status = r'''(function() {
         try {
-            var firstRow = document.querySelector('.export-item') || document.querySelector('[class*="export-item"]');
-            if (!firstRow) return 'NO_ROW';
+            var firstRow = document.querySelector('.export-item') || document.querySelector('[class*="export-item"]') || document.querySelector('tbody tr');
+            if (!firstRow) return 'NO_ROW;';
             var rowText = firstRow.innerText || '';
-            var isDone = (rowText.indexOf('Đã tạo') !== -1 || rowText.indexOf('100%') !== -1);
+            var isDone = (rowText.indexOf('Đã tạo') !== -1 || rowText.indexOf('100%') !== -1 || rowText.indexOf('Completed') !== -1 || rowText.indexOf('Success') !== -1);
             var a = firstRow.querySelector('a[href*="download"]') || document.querySelector('a[href*="download"]');
-            var href = a ? a.href : '';
+            var href = a ? (a.href || '') : '';
             return (isDone ? 'DONE' : 'PENDING') + ';' + href;
         } catch(e) { return 'ERR:' + e.message; }
     })()'''
 
+    reload_count = 0
     while time.time() - start_poll < 90:
-        raw_check = _run_chrome_js(js_check_status, "affiliate.shopee.vn/export_management")
+        raw_check = _run_chrome_js(js_check_status, "affiliate.shopee.vn/export_management", timeout=10)
         if raw_check and ";" in raw_check:
             parts = raw_check.split(";", 1)
             status = parts[0].strip()
             href = parts[1].strip() if len(parts) > 1 else ""
-            if status == "DONE" and href.startswith("http"):
+            cur_tid = _extract_task_id_from_url(href)
+
+            # Kiểm tra chặt xem đây có phải task CŨ từ đợt trước không!
+            is_old_task = False
+            if href and prev_top_href and href == prev_top_href:
+                is_old_task = True
+            elif cur_tid and cur_tid in prev_task_ids:
+                is_old_task = True
+
+            if is_old_task:
+                elapsed = int(time.time() - start_poll)
+                log(f"  ⏳ Đang chờ tác vụ MỚI xuất hiện (dòng đầu vẫn là task cũ #{cur_tid}, {elapsed}s)...")
+                # Nếu sau 12s chưa thấy dòng mới, tự F5 trang export_management để cập nhật danh sách
+                if elapsed >= 12 and reload_count < 3 and (elapsed // 12) > reload_count:
+                    reload_count += 1
+                    _nav_affiliate_tab("https://affiliate.shopee.vn/export_management")
+                    _wait_chrome_tab_loaded("affiliate.shopee.vn/export_management", max_wait=10.0)
+            elif status == "DONE" and href.startswith("http"):
                 download_url = href
-                log(f"⬇️ Shopee đã tạo xong file CSV! (Task URL: {download_url})")
+                log(f"⬇️ Shopee đã tạo xong file CSV MỚI! (Task URL: {download_url})")
                 break
             elif status == "PENDING":
-                log("  ⏳ Shopee đang xử lý file custom link... vui lòng chờ...")
-        
+                log("  ⏳ Shopee đang xử lý file custom link mới... vui lòng chờ...")
+
         time.sleep(3.5)
 
     if not download_url:
-        log("⚠️ Hết thời gian chờ hoặc không tìm thấy URL tải CSV từ Shopee.")
+        log("❌ Hết thời gian chờ (90s) mà KHÔNG thấy file CSV MỚI được tạo trên Shopee Affiliate! Hủy để không tải nhầm link đợt cũ.")
         return None
 
     # Bước E: Tải nội dung CSV trực tiếp thông qua phiên Chrome (XHR)
@@ -505,7 +739,7 @@ def upload_master_and_download_csv_via_chrome(
         }} catch(e) {{ return 'ERR:' + e.message; }}
     }})()'''
 
-    csv_text = _run_chrome_js(js_fetch_csv, "affiliate.shopee.vn/export_management")
+    csv_text = _run_chrome_js(js_fetch_csv, "affiliate.shopee.vn/export_management", timeout=20)
     
     if not csv_text or csv_text.startswith("ERR:"):
         log(f"⚠️ Không tải được qua XHR: {csv_text}. Thử phương án click tải về máy...")
@@ -515,7 +749,7 @@ def upload_master_and_download_csv_via_chrome(
             if (a) { a.click(); return 'CLICKED'; }
             return 'NO_A';
         })()'''
-        _run_chrome_js(js_click, "affiliate.shopee.vn/export_management")
+        _run_chrome_js(js_click, "affiliate.shopee.vn/export_management", timeout=10)
         time.sleep(3)
         # Quét thư mục Downloads
         candidates = []
@@ -562,15 +796,23 @@ def register_shopee_routes(app):
         try:
             data = request.get_json(silent=True) or request.json or {}
             query = (data.get("query") or "").strip()
-            max_items = int(data.get("max_items") or 3)
+            fallback_queries = data.get("fallback_queries") or []
+            if not isinstance(fallback_queries, list):
+                fallback_queries = []
+            # Giới hạn cứng tối đa 3 sản phẩm theo cấu hình hệ thống
+            max_items = max(1, min(int(data.get("max_items") or 3), 3))
             if not query:
                 return jsonify({"success": False, "message": "Thiếu từ khóa tìm kiếm sản phẩm Shopee!"}), 400
-            items = search_shopee_products_via_chrome(query, max_items=max_items)
-            links = [it.get("url") for it in (items or []) if isinstance(it, dict) and it.get("url")]
+            items = search_shopee_products_via_chrome(
+                query,
+                max_items=max_items,
+                fallback_queries=[str(x).strip() for x in fallback_queries if str(x).strip()],
+            )
+            links = [it.get("url") for it in (items or []) if isinstance(it, dict) and it.get("url")][:max_items]
             return jsonify({
                 "success": len(links) > 0,
                 "links": links,
-                "items": items or [],
+                "items": (items or [])[:max_items],
                 "count": len(links),
             })
         except Exception as e:

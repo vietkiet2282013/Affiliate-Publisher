@@ -58,8 +58,13 @@ os.makedirs(LOG_DIR, exist_ok=True)
 
 
 def _push_macos_rescue_notification(title: str, body: str, sound: str = "Glass"):
-    """Đẩy thông báo native (macOS Notification Center / Windows Balloon) khi tiến trình hoàn tất."""
+    """Đẩy thông báo native (macOS Notification Center / Windows Balloon) khi tiến trình hoàn tất và lưu lịch sử."""
     import subprocess
+    try:
+        from notification_history import record_notification
+        record_notification(title, body, source="flop_rescue", sound=sound)
+    except Exception:
+        pass
     try:
         if sys.platform == "darwin":
             as_code = 'on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run'
@@ -439,12 +444,23 @@ Trả về DUY NHẤT một chuỗi JSON hợp lệ:
             resp = client.models.generate_content(model=m, contents=prompt)
             if resp and (resp.text or "").strip():
                 result_text = resp.text.strip()
+                try:
+                    from gemini_quota_monitor import record_gemini_usage
+                    record_gemini_usage(api_key, m, "Tự động cứu Video Flop")
+                except Exception:
+                    pass
                 break
         except Exception as e:
             last_err = e
             continue
 
     if not result_text:
+        if last_err and ("429" in str(last_err) or "RESOURCE_EXHAUSTED" in str(last_err)):
+            try:
+                from gemini_quota_monitor import record_gemini_429
+                record_gemini_429(api_key, models_to_try[-1], "Tự động cứu Video Flop", str(last_err))
+            except Exception:
+                pass
         raise RuntimeError(f"Gemini AI không phản hồi (các model đã thử {models_to_try}): {last_err}")
 
     if result_text.startswith("```"):

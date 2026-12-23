@@ -177,12 +177,14 @@ def split_platforms_by_execution_host(
     - mac_local_platforms: Chay tren Mac (API platforms, Mac Native Zalo, hoac luu queue hen gio).
     - win_adspower_platforms: Chay tren AdsPower Windows.
     """
+    bk_norm = str(brand_key or "").lower().strip()
     if is_manual:
+        if bk_norm == "yeu_da_hon_bo" and "instagram" in (platforms or []):
+            return ["instagram"], [p for p in (platforms or []) if p != "instagram"]
         return [], list(platforms or [])
 
     mac_plats = []
     win_plats = []
-    bk_norm = str(brand_key or "").lower().strip()
 
     for p in (platforms or []):
         if p == "tiktok":
@@ -198,6 +200,12 @@ def split_platforms_by_execution_host(
                 win_plats.append(p)
             else:
                 mac_plats.append(p)
+        elif p == "pinterest":
+            pin_mode = str((upload_modes or {}).get("pinterest") or "adspower").lower().strip()
+            if pin_mode == "adspower":
+                win_plats.append(p)
+            else:
+                mac_plats.append(p)
         elif p == "threads":
             if ig_threads_deferred:
                 mac_plats.append(p)
@@ -206,7 +214,10 @@ def split_platforms_by_execution_host(
             else:
                 mac_plats.append(p)
         elif p == "instagram":
-            if ig_threads_deferred:
+            if bk_norm == "yeu_da_hon_bo":
+                # Kênh Yêu Da Hơn Bồ luôn đăng Instagram bằng Google Chrome cục bộ trên máy Mac (không dùng AdsPower)
+                mac_plats.append(p)
+            elif ig_threads_deferred:
                 mac_plats.append(p)
             elif upload_modes.get("instagram") == "adspower":
                 win_plats.append(p)
@@ -292,6 +303,8 @@ def execute_adspower_platforms_on_windows(
     tiktok_as_draft: bool = False,
     schedule_time: Optional[str] = None,
     caption_map: Optional[Dict[str, str]] = None,
+    title_map: Optional[Dict[str, str]] = None,
+    extra_media_paths: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Gui cac nen tang dung AdsPower sang Windows AdsPower Worker de chay,
@@ -322,15 +335,28 @@ def execute_adspower_platforms_on_windows(
 
     win_video_path = transfer_file_fast(mac_video_path, remote_task_dir, log_cb=log)
     if not win_video_path:
-        err = "Không thể chuyển file video sang máy Windows!"
+        err = "Không thể chuyển file video/ảnh sang máy Windows!"
         return {
             "results": {p.capitalize(): f"Thất bại: {err}" for p in win_platforms},
             "successful_platforms": [],
             "failed_platforms": list(win_platforms),
         }
 
-    # Neu co Zalo (cho kenh khong dung native Mac), chuyen them file CSV & product_*.jpg
-    if any(p in ("zalo", "zalovideo") for p in win_platforms) and os.path.exists(mac_video_path):
+    # Truyền thêm toàn bộ danh sách ảnh nếu có nhiều ảnh (FB/IG/Threads/YT Cộng đồng/TikTok)
+    win_media_paths = [win_video_path]
+    if extra_media_paths:
+        first_abs = os.path.abspath(mac_video_path)
+        for mp in extra_media_paths:
+            if not mp or not os.path.exists(mp):
+                continue
+            if os.path.abspath(mp) == first_abs:
+                continue
+            w_mp = transfer_file_fast(mp, remote_task_dir, log_cb=log)
+            if w_mp and w_mp not in win_media_paths:
+                win_media_paths.append(w_mp)
+
+    # Neu co Zalo, Pinterest hoac Facebook (Them san pham), chuyen them file CSV (& anh san pham cho Zalo)
+    if any(p in ("zalo", "zalovideo", "pinterest", "facebook") for p in win_platforms) and os.path.exists(mac_video_path):
         v_dir = os.path.dirname(os.path.abspath(mac_video_path))
         for fn in os.listdir(v_dir):
             fl = fn.lower()
@@ -338,15 +364,42 @@ def execute_adspower_platforms_on_windows(
                 transfer_file_fast(os.path.join(v_dir, fn), remote_task_dir, log_cb=None)
 
     # 3. Kich hoat worker tren Windows
+    final_caption_map = dict(caption_map or {})
+    final_main_caption = caption
+    if "facebook" in win_platforms:
+        try:
+            from hashtag_utils import strip_comment_cta_phrases
+            fb_raw_cap = final_caption_map.get("facebook")
+            if fb_raw_cap is None:
+                fb_raw_cap = caption
+            fb_clean_cap = strip_comment_cta_phrases(fb_raw_cap or "")
+            final_caption_map["facebook"] = fb_clean_cap
+            if list(win_platforms) == ["facebook"]:
+                final_main_caption = fb_clean_cap
+        except Exception:
+            pass
+
+    max_conc_profiles = 4
+    try:
+        _cfg_exec_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "adspower_exec_settings.json")
+        if os.path.exists(_cfg_exec_path):
+            with open(_cfg_exec_path, "r", encoding="utf-8") as _ef:
+                _ecfg = json.load(_ef) or {}
+                max_conc_profiles = max(1, min(20, int(_ecfg.get("max_concurrent_profiles", 4))))
+    except Exception:
+        pass
+
     worker_payload = {
         "remote_task_dir": remote_task_dir,
         "video_path": win_video_path,
+        "media_paths": win_media_paths,
         "brand_key": brand_key,
         "brand_name": brand_name,
         "adspower_id": adspower_id,
         "title": title,
-        "caption": caption,
-        "caption_map": caption_map or {},
+        "title_map": title_map or {},
+        "caption": final_main_caption,
+        "caption_map": final_caption_map,
         "platforms": win_platforms,
         "youtube_tags": youtube_tags,
         "comments_map": comments_map,
@@ -355,6 +408,7 @@ def execute_adspower_platforms_on_windows(
         "is_manual": is_manual,
         "tiktok_as_draft": tiktok_as_draft,
         "schedule_time": schedule_time,
+        "max_concurrent_profiles": max_conc_profiles,
     }
 
     try:
@@ -384,14 +438,40 @@ def execute_adspower_platforms_on_windows(
     final_results = {}
     final_succ = []
     final_fail = []
+    was_cancelled = False
+    last_t_obj = {}
 
     while True:
         if task_id in cancelled_tasks:
+            was_cancelled = True
             try:
                 requests.post(f"{WINDOWS_BASE_URL}/api/worker_cancel_task/{remote_task_id}", timeout=3)
             except Exception:
                 pass
-            log("🛑 Đã gửi lệnh hủy tới AdsPower Windows!")
+            # Lấy trạng thái cuối cùng từ Windows Worker để biết chính xác nền tảng nào đã xong, nền tảng nào bị hủy giữa chừng
+            try:
+                r_last = requests.get(f"{WINDOWS_BASE_URL}/api/worker_task_status/{remote_task_id}", timeout=3)
+                if r_last.status_code == 200:
+                    last_t_obj = (r_last.json().get("task") or {}) or last_t_obj
+                    r_logs_last = last_t_obj.get("logs", [])
+                    if len(r_logs_last) > seen_log_count:
+                        for nl in r_logs_last[seen_log_count:]:
+                            task["logs"].append(nl)
+                        seen_log_count = len(r_logs_last)
+            except Exception:
+                pass
+            final_results = dict(last_t_obj.get("results") or {})
+            final_succ = list(OrderedDict.fromkeys(last_t_obj.get("successful_platforms") or []))
+            final_fail = [p for p in OrderedDict.fromkeys(last_t_obj.get("failed_platforms") or []) if p not in final_succ]
+            for p in win_platforms:
+                if p not in final_succ and p not in final_fail:
+                    final_fail.append(p)
+                    if p.capitalize() not in final_results and p not in final_results:
+                        final_results[p.capitalize()] = "Đã hủy giữa chừng bởi người dùng"
+            log(
+                f"🛑 Đã gửi lệnh hủy tới AdsPower Windows! "
+                f"(Đã xong: {', '.join(final_succ) if final_succ else 'chưa có'} | Chưa xong: {', '.join(final_fail) if final_fail else 'không'})"
+            )
             break
 
         try:
@@ -399,6 +479,7 @@ def execute_adspower_platforms_on_windows(
             if r_st.status_code == 200:
                 consecutive_errors = 0
                 t_obj = (r_st.json().get("task") or {})
+                last_t_obj = t_obj
                 r_logs = t_obj.get("logs", [])
                 if len(r_logs) > seen_log_count:
                     for nl in r_logs[seen_log_count:]:
@@ -411,9 +492,15 @@ def execute_adspower_platforms_on_windows(
                     task["progress_detail"] = t_obj["progress_detail"]
                 if t_obj.get("current_platform"):
                     task["current_platform"] = t_obj["current_platform"]
+                # Cập nhật sớm danh sách nền tảng đã thành công để nếu user bấm Hủy giữa chừng vẫn ghi nhận đúng tiến trình
+                if t_obj.get("successful_platforms"):
+                    _cur_s = list(OrderedDict.fromkeys((task.get("successful_platforms") or []) + list(t_obj.get("successful_platforms") or [])))
+                    task["successful_platforms"] = _cur_s
 
                 r_status_str = t_obj.get("status", "RUNNING")
                 if r_status_str in ("COMPLETED", "FAILED", "CANCELLED"):
+                    if r_status_str == "CANCELLED":
+                        was_cancelled = True
                     final_results = dict(t_obj.get("results") or {})
                     final_succ = list(OrderedDict.fromkeys(t_obj.get("successful_platforms") or []))
                     final_fail = [p for p in OrderedDict.fromkeys(t_obj.get("failed_platforms") or []) if p not in final_succ]
@@ -435,6 +522,7 @@ def execute_adspower_platforms_on_windows(
         time.sleep(1.2)
 
     return {
+        "cancelled": was_cancelled,
         "results": final_results,
         "successful_platforms": final_succ,
         "failed_platforms": final_fail,
@@ -495,6 +583,75 @@ def register_remote_bridge_routes(app):
                 "port": WINDOWS_PORT,
                 "message": f"Không tìm thấy máy Windows nào đang bật cổng {WINDOWS_PORT} trong mạng LAN!"
             })
+
+    if "/api/windows_worker_restart" not in existing_rules:
+        @app.route("/api/windows_worker_restart", methods=["POST"])
+        def windows_worker_restart():
+            payload = request.get_json(silent=True) or {}
+            wait_sec = float(payload.get("timeout_sec") or 25.0)
+            res = restart_windows_worker(timeout_sec=wait_sec)
+            return jsonify(res), (200 if res.get("success") else 502)
+
+
+def restart_windows_worker(timeout_sec: float = 25.0) -> Dict[str, Any]:
+    """Gửi lệnh khởi động lại Windows AdsPower Worker qua API /api/worker_restart và chờ hồi đáp."""
+    old_pid = None
+    try:
+        ping0 = requests.get(f"{WINDOWS_BASE_URL}/api/ping_windows", timeout=2.5)
+        if ping0.status_code == 200:
+            p0_data = ping0.json()
+            old_pid = p0_data.get("pid")
+            if not p0_data.get("supports_restart"):
+                return {
+                    "success": False,
+                    "message": "Windows Worker hiện tại đang chạy bản cũ chưa hỗ trợ API /api/worker_restart. Hãy đóng & mở lại CHAY_ADSPOWER_WORKER_WIN.bat trên Windows 1 lần để kích hoạt.",
+                }
+    except Exception:
+        pass
+
+    try:
+        r = requests.post(f"{WINDOWS_BASE_URL}/api/worker_restart", json={}, timeout=5)
+        if r.status_code == 404:
+            return {
+                "success": False,
+                "message": "Windows Worker chưa cập nhật API /api/worker_restart (404). Hãy khởi động lại CHAY_ADSPOWER_WORKER_WIN.bat trên Windows 1 lần.",
+            }
+        data = r.json()
+        if not data.get("success"):
+            return {"success": False, "message": data.get("message") or "Worker từ chối lệnh restart."}
+        if old_pid is None:
+            old_pid = data.get("old_pid")
+    except Exception as exc:
+        return {"success": False, "message": f"Không gọi được /api/worker_restart trên {WINDOWS_IP}:{WINDOWS_PORT}: {exc}"}
+
+    # Chờ tiến trình cũ đóng port và tiến trình mới lên lại
+    time.sleep(1.0)
+    deadline = time.time() + max(5.0, float(timeout_sec))
+    saw_drop = False
+    while time.time() < deadline:
+        try:
+            rp = requests.get(f"{WINDOWS_BASE_URL}/api/ping_windows", timeout=2.0)
+            if rp.status_code == 200:
+                pd = rp.json()
+                new_pid = pd.get("pid")
+                if (old_pid is not None and new_pid is not None and new_pid != old_pid) or saw_drop:
+                    return {
+                        "success": True,
+                        "old_pid": old_pid,
+                        "new_pid": new_pid,
+                        "mode": data.get("mode"),
+                        "adspower_ports_online": pd.get("adspower_ports_online", []),
+                        "message": f"Đã khởi động lại Windows AdsPower Worker thành công (PID {old_pid} ➔ {new_pid}).",
+                    }
+        except Exception:
+            saw_drop = True
+        time.sleep(0.5)
+
+    return {
+        "success": False,
+        "old_pid": old_pid,
+        "message": f"Đã gửi lệnh restart nhưng quá {int(timeout_sec)}s chưa thấy Windows Worker ({WINDOWS_IP}:{WINDOWS_PORT}) lên lại.",
+    }
 
 
 def _load_brands_map_for_open() -> Dict[str, Any]:
@@ -576,6 +733,23 @@ def open_adspower_urls_by_profile(items: List[Dict[str, Any]]) -> Dict[str, Any]
         b_cfg = brands.get(b_key, {})
         adspower_id = str(it.get("adspower_id") or b_cfg.get("adspower_id") or b_cfg.get("adspower_profile_id") or "").strip()
         b_name = str(it.get("brand_name") or b_cfg.get("name") or b_key or "YouTube").strip()
+        if not adspower_id and b_name:
+            try:
+                from threads_adspower_uploader import _discover_adspower_instances
+                target_nm = b_name.lower()
+                for inst in _discover_adspower_instances():
+                    try:
+                        rj = requests.get(f"{inst['base_url']}/api/v1/user/list", params={"page": 1, "page_size": 50}, timeout=2).json()
+                        for u in ((rj.get("data") or {}).get("list") or []):
+                            if str(u.get("name") or "").strip().lower() == target_nm and u.get("user_id"):
+                                adspower_id = str(u["user_id"]).strip()
+                                break
+                        if adspower_id:
+                            break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
         if not adspower_id:
             unmapped.append({"brand_key": b_key, "brand_name": b_name, "url": url})
             continue
@@ -731,15 +905,17 @@ def open_adspower_urls_by_profile(items: List[Dict[str, Any]]) -> Dict[str, Any]
         for u_obj in url_items:
             u = u_obj["url"]
             cid = u_obj["comment_id"]
-            u_norm = u.rstrip("/")
+            u_norm = u.rstrip("/").lower()
             vid_id = u_obj["video_id"]
+            is_blank_tab = u_norm in ("about:blank", "chrome://newtab", "chrome://new-tab-page")
             matched_tab = None
-            for tb in existing_tabs:
-                tb_url = str(tb.get("url") or "")
-                tb_norm = tb_url.rstrip("/")
-                if (cid and cid in tb_url) or (tb_norm == u_norm) or ("instagram.com" in u_norm and vid_id and vid_id in tb_url):
-                    matched_tab = tb
-                    break
+            if not is_blank_tab:
+                for tb in existing_tabs:
+                    tb_url = str(tb.get("url") or "")
+                    tb_norm = tb_url.rstrip("/").lower()
+                    if (cid and cid in tb_url) or (tb_norm == u_norm) or ("instagram.com" in u_norm and vid_id and vid_id in tb_url):
+                        matched_tab = tb
+                        break
             if matched_tab:
                 skipped += 1
                 try:
@@ -814,3 +990,101 @@ def open_adspower_urls_on_windows(items: List[Dict[str, Any]]) -> Dict[str, Any]
         return r.json()
     except Exception as e:
         return {"success": False, "message": f"Lỗi gọi Windows Worker để mở AdsPower: {e}"}
+
+
+def list_live_adspower_profiles() -> Dict[str, Any]:
+    """Quét toàn bộ các Nick AdsPower đang mở trên máy hiện tại để lấy (user_id, name, instance_name)."""
+    farm_dir = os.path.join(BASE_DIR, "farm_automation")
+    for p in (BASE_DIR, farm_dir):
+        if os.path.exists(p) and p not in sys.path:
+            sys.path.insert(0, p)
+
+    from open_all_adspower_profiles import (
+        INSTANCES,
+        load_custom_keys,
+        extract_dynamic_token,
+        is_instance_running,
+    )
+
+    custom_keys = load_custom_keys()
+    profiles: List[Dict[str, Any]] = []
+    seen_ids = set()
+    active_instances = 0
+    errors: List[str] = []
+
+    for inst in (INSTANCES or []):
+        iname = str(inst.get("name") or "").strip()
+        running, port = is_instance_running(inst)
+        if not running or not port:
+            continue
+        active_instances += 1
+        tok = extract_dynamic_token(inst) or inst.get("token", "")
+        ak = custom_keys.get(inst.get("key", ""), "")
+        headers = {}
+        if tok:
+            headers["login-token"] = tok
+        if ak:
+            headers["api-key"] = ak
+        page = 1
+        while page <= 5:
+            try:
+                resp = requests.get(
+                    f"http://127.0.0.1:{port}/api/v1/user/list",
+                    params={"page": page, "page_size": 100},
+                    headers=headers,
+                    timeout=5,
+                )
+                js = resp.json()
+                if js.get("code") != 0:
+                    errors.append(f"{iname}: {js.get('msg') or 'API error'}")
+                    break
+                lst = ((js.get("data") or {}).get("list") or [])
+                if not lst:
+                    break
+                for u in lst:
+                    uid = str(u.get("user_id") or "").strip()
+                    uname = str(u.get("name") or "").strip()
+                    if uid and uid not in seen_ids:
+                        seen_ids.add(uid)
+                        profiles.append({
+                            "user_id": uid,
+                            "name": uname,
+                            "instance_name": iname,
+                            "port": int(port),
+                            "serial_number": str(u.get("serial_number") or ""),
+                        })
+                if len(lst) < 100:
+                    break
+                page += 1
+            except Exception as e_inst:
+                errors.append(f"{iname}: {e_inst}")
+                break
+
+    machine_label = f"Windows ({WINDOWS_IP})" if sys.platform == "win32" else "Mac (Cục bộ)"
+    return {
+        "success": True,
+        "machine": machine_label,
+        "active_instances": active_instances,
+        "profiles": profiles,
+        "errors": errors,
+    }
+
+
+def list_live_adspower_profiles_on_windows() -> Dict[str, Any]:
+    """Lấy danh sách profile AdsPower trực tiếp từ máy Windows Worker."""
+    win_status = check_windows_connection(timeout=2.5)
+    if not win_status.get("online"):
+        return {
+            "success": False,
+            "message": f"Không thể kết nối máy Windows AdsPower Worker ({WINDOWS_IP}:{WINDOWS_PORT}). Hãy kiểm tra máy Windows đang bật!",
+        }
+    try:
+        r = requests.get(f"{WINDOWS_BASE_URL}/api/worker_list_adspower_profiles", timeout=35)
+        if r.status_code == 404:
+            return {
+                "success": False,
+                "message": f"Máy Windows ({WINDOWS_IP}:{WINDOWS_PORT}) chưa cập nhật API /api/worker_list_adspower_profiles. Hãy copy remote_bridge.py & windows_adspower_worker.py sang Windows rồi khởi động lại Worker!",
+            }
+        return r.json()
+    except Exception as e:
+        return {"success": False, "message": f"Lỗi lấy danh sách profile AdsPower từ Windows: {e}"}

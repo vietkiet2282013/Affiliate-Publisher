@@ -178,7 +178,8 @@ class InstagramReelsUploader:
         caption: str = "",
         comment_text: Optional[str] = None,
         scheduled_publish_time: Optional[int] = None,
-        log_cb: Optional[Callable[[str], None]] = None
+        log_cb: Optional[Callable[[str], None]] = None,
+        should_abort_cb: Optional[Callable[[], bool]] = None
     ) -> Dict[str, Any]:
         self.last_error = ""
         caption = sanitize_caption_hashtags(caption or "")
@@ -283,19 +284,39 @@ class InstagramReelsUploader:
 
         # ── Hàm nội bộ kiểm tra trạng thái xử lý container ─────────────────────────
         rate_limit_encountered = [False]
+        aborted_for_redirect = [False]
+
+        def _sleep_or_abort(seconds: float) -> bool:
+            rem = float(seconds)
+            while rem > 0:
+                if should_abort_cb and should_abort_cb():
+                    aborted_for_redirect[0] = True
+                    return True
+                step = min(1.0, rem)
+                time.sleep(step)
+                rem -= step
+            if should_abort_cb and should_abort_cb():
+                aborted_for_redirect[0] = True
+                return True
+            return False
 
         def _wait_for_container(cid: str) -> bool:
             self._log(f"⏳ [Instagram 3/4] Đang đợi Meta xử lý và mã hóa video (Container: {cid})...", log_cb)
             st_code = ""
-            # Chờ 10s đầu tiên để Instagram kịp tiếp nhận và bắt đầu mã hóa
-            time.sleep(10)
+            # Chờ 10s đầu tiên để Instagram kịp tiếp nhận và bắt đầu mã hóa (kiểm tra ngắt mỗi 1s)
+            if _sleep_or_abort(10):
+                return False
             max_polls = 20  # 20 lần x 10s = 200s (~3.3 phút), đủ cho video nặng nhất
             rate_limit_retries = 0
             max_rate_limit_retries = 3
 
             for poll_idx in range(max_polls):
+                if aborted_for_redirect[0] or (should_abort_cb and should_abort_cb()):
+                    aborted_for_redirect[0] = True
+                    return False
                 if poll_idx > 0:
-                    time.sleep(10)
+                    if _sleep_or_abort(10):
+                        return False
 
                 try:
                     res_raw = requests.get(
@@ -318,7 +339,8 @@ class InstagramReelsUploader:
                         if rate_limit_retries <= max_rate_limit_retries:
                             wait_s = 25 * rate_limit_retries  # 25s, 50s, 75s
                             self._log(f"  ⏳ Meta chạm giới hạn tần suất gọi API (App request limit #4), tạm dừng {wait_s}s để hồi phục ({rate_limit_retries}/{max_rate_limit_retries})...", log_cb)
-                            time.sleep(wait_s)
+                            if _sleep_or_abort(wait_s):
+                                return False
                             continue
                         else:
                             self.last_error = "Meta API tạm thời chạm giới hạn yêu cầu (App request limit #4). Vui lòng đợi 5-10 phút để Meta hồi phục hạn mức rồi bấm 'Đăng lại lỗi'."
@@ -348,6 +370,9 @@ class InstagramReelsUploader:
         ready = False
         if container_id:
             ready = _wait_for_container(container_id)
+            if aborted_for_redirect[0]:
+                self._cleanup_temp(actual_video_path, is_temp_file)
+                return {"success": False, "aborted_for_adspower": True, "error": "Chuyển hướng sang AdsPower"}
             if not ready:
                 if rate_limit_encountered[0]:
                     self._log("⚠️ Dừng tiến trình Instagram do Meta chạm giới hạn tần suất (#4 App limit) - không dùng CDN fallback để tránh gửi thêm request.", log_cb)
@@ -356,7 +381,7 @@ class InstagramReelsUploader:
                     container_id = None
 
         # ── Chiến lược 2: Fallback qua CDN đa nguồn nếu resumable thất bại (bỏ qua nếu do rate limit) ─────────────
-        if not container_id and not rate_limit_encountered[0]:
+        if not container_id and not rate_limit_encountered[0] and not aborted_for_redirect[0]:
             self._log("⏳ [Instagram Fallback] Đang chuẩn bị tải video lên CDN trung gian chất lượng cao...", log_cb)
             cdn_src_path, cdn_is_temp = self._compress_for_cdn(actual_video_path, log_cb)
             video_url = self._get_direct_video_url(cdn_src_path, log_cb)
@@ -387,6 +412,10 @@ class InstagramReelsUploader:
             else:
                 if not self.last_error:
                     self.last_error = "Tất cả các dịch vụ CDN trung gian đều không nhận video hoặc timeout"
+
+        if aborted_for_redirect[0]:
+            self._cleanup_temp(actual_video_path, is_temp_file)
+            return {"success": False, "aborted_for_adspower": True, "error": "Chuyển hướng sang AdsPower"}
 
         if not container_id or not ready:
             if not self.last_error:

@@ -3779,6 +3779,345 @@ def update_instagram_post(brand_cfg, media_id, caption=None, comment_text=None):
 
 
 
+def _ts_to_vn_str(ts_val: int) -> str:
+    if not ts_val:
+        return ""
+    try:
+        from datetime import timezone, timedelta
+        vn_tz = timezone(timedelta(hours=7))
+        return datetime.fromtimestamp(int(ts_val), tz=vn_tz).strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return ""
+
+
+def _parse_iso_to_ts(iso_str: str) -> int:
+    if not iso_str:
+        return 0
+    try:
+        s = str(iso_str).strip()
+        if s.isdigit():
+            return int(s)
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        elif len(s) >= 5 and (s[-5] in ("+", "-")) and s[-3] != ":":
+            s = s[:-2] + ":" + s[-2:]
+        dt = datetime.fromisoformat(s)
+        return int(dt.timestamp())
+    except Exception:
+        return 0
+
+
+def _extract_insight_int(val) -> int:
+    if isinstance(val, (int, float)):
+        return int(val)
+    if isinstance(val, dict):
+        return sum(int(v) for v in val.values() if isinstance(v, (int, float)))
+    return 0
+
+
+def fetch_facebook_stories(brand_key, brand_cfg):
+    fb_cfg = (brand_cfg or {}).get("facebook", {})
+    page_id = fb_cfg.get("page_id")
+    tok = fb_cfg.get("access_token")
+    brand_name = (brand_cfg or {}).get("name") or brand_key
+    if not page_id or not tok:
+        return {"success": False, "stories": [], "error": "Chưa cấu hình Facebook"}
+
+    stories_out = []
+    try:
+        items = []
+        after_cursor = None
+        while len(items) < 100:
+            params = {"access_token": tok, "limit": 50}
+            if after_cursor:
+                params["after"] = after_cursor
+            r = requests.get(f"https://graph.facebook.com/v19.0/{page_id}/stories", params=params, timeout=12)
+            if r.status_code != 200:
+                if not items:
+                    return {"success": False, "stories": [], "error": r.text[:200]}
+                break
+            rj = r.json()
+            batch = rj.get("data", [])
+            if not batch:
+                break
+            items.extend(batch)
+            paging = rj.get("paging", {})
+            after_cursor = paging.get("cursors", {}).get("after")
+            if not after_cursor or not paging.get("next"):
+                break
+
+        for st in items:
+            sid = str(st.get("post_id") or st.get("id") or "").strip()
+            if not sid:
+                continue
+            posted_ts = _parse_iso_to_ts(st.get("creation_time") or 0)
+            media_id = str(st.get("media_id") or "").strip()
+            media_type = str(st.get("media_type") or "photo").lower()
+            permalink = str(st.get("url") or "").strip()
+
+            thumb_url = ""
+            if media_id:
+                try:
+                    rm = requests.get(
+                        f"https://graph.facebook.com/v19.0/{media_id}",
+                        params={"fields": "id,images,picture", "access_token": tok},
+                        timeout=6,
+                    )
+                    if rm.status_code == 200:
+                        mj = rm.json()
+                        imgs = mj.get("images") or []
+                        if imgs and isinstance(imgs, list) and imgs[0].get("source"):
+                            thumb_url = imgs[0]["source"]
+                        elif mj.get("picture"):
+                            thumb_url = mj["picture"]
+                except Exception:
+                    pass
+
+            views = 0
+            unique_viewers = 0
+            interactions = 0
+            try:
+                ri = requests.get(
+                    f"https://graph.facebook.com/v19.0/{sid}/insights",
+                    params={
+                        "metric": "story_media_view,story_total_media_view_unique,story_interaction,pages_fb_story_replies,pages_fb_story_shares,pages_fb_story_thread_lightweight_reactions",
+                        "access_token": tok,
+                    },
+                    timeout=8,
+                )
+                if ri.status_code == 200:
+                    m_map = {}
+                    for m in ri.json().get("data", []):
+                        mname = m.get("name", "")
+                        vals = m.get("values") or []
+                        m_map[mname] = _extract_insight_int(vals[0].get("value")) if vals else 0
+                    views = m_map.get("story_media_view", 0)
+                    unique_viewers = m_map.get("story_total_media_view_unique", 0)
+                    inter_direct = m_map.get("story_interaction", 0)
+                    inter_sum = (
+                        m_map.get("pages_fb_story_replies", 0)
+                        + m_map.get("pages_fb_story_shares", 0)
+                        + m_map.get("pages_fb_story_thread_lightweight_reactions", 0)
+                    )
+                    interactions = max(inter_direct, inter_sum)
+            except Exception:
+                pass
+
+            stories_out.append({
+                "platform": "facebook",
+                "story_id": sid,
+                "brand_key": brand_key,
+                "brand_name": brand_name,
+                "media_type": media_type,
+                "media_id": media_id,
+                "thumbnail_url": thumb_url,
+                "permalink": permalink,
+                "caption": "",
+                "posted_ts": posted_ts,
+                "posted_at": _ts_to_vn_str(posted_ts),
+                "views": views,
+                "unique_viewers": unique_viewers,
+                "skip_rate": None,
+                "skip_detail": "Facebook Graph API không cung cấp tỷ lệ lướt qua story",
+                "interactions": interactions,
+                "insights_status": "fb_no_skip_api",
+                "is_active": True,
+            })
+        return {"success": True, "stories": stories_out}
+    except Exception as e:
+        return {"success": False, "stories": stories_out, "error": str(e)}
+
+
+def fetch_instagram_stories(brand_key, brand_cfg):
+    ig_cfg = (brand_cfg or {}).get("instagram", {})
+    ig_id = ig_cfg.get("ig_user_id")
+    tok = ig_cfg.get("access_token")
+    brand_name = (brand_cfg or {}).get("name") or brand_key
+    if not ig_id or not tok:
+        return {"success": False, "stories": [], "error": "Chưa cấu hình Instagram"}
+
+    stories_out = []
+    try:
+        items = []
+        after_cursor = None
+        while len(items) < 100:
+            params = {
+                "fields": "id,caption,media_type,media_product_type,media_url,thumbnail_url,timestamp,permalink",
+                "access_token": tok,
+                "limit": 50,
+            }
+            if after_cursor:
+                params["after"] = after_cursor
+            r = requests.get(f"https://graph.facebook.com/v19.0/{ig_id}/stories", params=params, timeout=12)
+            if r.status_code != 200:
+                if not items:
+                    return {"success": False, "stories": [], "error": r.text[:200]}
+                break
+            rj = r.json()
+            batch = rj.get("data", [])
+            if not batch:
+                break
+            items.extend(batch)
+            paging = rj.get("paging", {})
+            after_cursor = paging.get("cursors", {}).get("after")
+            if not after_cursor or not paging.get("next"):
+                break
+
+        for st in items:
+            sid = str(st.get("id") or "").strip()
+            if not sid:
+                continue
+            posted_ts = _parse_iso_to_ts(st.get("timestamp") or "")
+            media_type = str(st.get("media_type") or "IMAGE").lower()
+            thumb_url = str(st.get("thumbnail_url") or st.get("media_url") or "").strip()
+            permalink = str(st.get("permalink") or "").strip()
+            caption = str(st.get("caption") or "").strip()
+
+            views = 0
+            unique_viewers = 0
+            interactions = 0
+            skip_rate = None
+            skip_detail = ""
+            insights_status = "ok"
+
+            try:
+                ri = requests.get(
+                    f"https://graph.facebook.com/v19.0/{sid}/insights",
+                    params={"metric": "reach,views,replies,shares", "access_token": tok},
+                    timeout=8,
+                )
+                if ri.status_code == 200:
+                    m_map = {}
+                    for m in ri.json().get("data", []):
+                        mname = m.get("name", "")
+                        vals = m.get("values") or []
+                        m_map[mname] = _extract_insight_int(vals[0].get("value")) if vals else 0
+                    unique_viewers = m_map.get("reach", 0)
+                    views = m_map.get("views", 0) or unique_viewers
+                    interactions = m_map.get("replies", 0) + m_map.get("shares", 0)
+
+                    # Lấy tỷ lệ lướt qua qua metric navigation breakdown
+                    rnav = requests.get(
+                        f"https://graph.facebook.com/v19.0/{sid}/insights",
+                        params={
+                            "metric": "navigation",
+                            "breakdown": "story_navigation_action_type",
+                            "metric_type": "total_value",
+                            "access_token": tok,
+                        },
+                        timeout=8,
+                    )
+                    if rnav.status_code == 200:
+                        nav_map = {}
+                        for d_item in rnav.json().get("data", []):
+                            tv = d_item.get("total_value") or {}
+                            for bd in tv.get("breakdowns", []):
+                                for res_row in bd.get("results", []):
+                                    dims = res_row.get("dimension_values") or []
+                                    if dims:
+                                        nav_map[str(dims[0]).lower()] = int(res_row.get("value") or 0)
+                        tap_fwd = nav_map.get("tap_forward", 0)
+                        tap_exit = nav_map.get("tap_exit", 0)
+                        swipe_fwd = nav_map.get("swipe_forward", 0)
+                        tap_back = nav_map.get("tap_back", 0)
+                        skips = tap_fwd + tap_exit + swipe_fwd
+                        denom = views if views > 0 else (unique_viewers if unique_viewers > 0 else (skips + tap_back))
+                        if denom > 0:
+                            skip_rate = round(min(100.0, (skips / denom) * 100.0), 1)
+                        else:
+                            skip_rate = 0.0
+                        skip_detail = f"Nhấn tiếp: {tap_fwd} · Thoát: {tap_exit} · Vuốt qua: {swipe_fwd} · Quay lại: {tap_back}"
+                else:
+                    err_j = {}
+                    try:
+                        err_j = ri.json().get("error", {})
+                    except Exception:
+                        pass
+                    if err_j.get("code") == 10 or "not enough viewers" in str(err_j.get("message", "")).lower():
+                        insights_status = "low_viewers"
+                        skip_detail = "Cần ≥ 5 người xem để Instagram mở thống kê"
+                    else:
+                        insights_status = "error"
+                        skip_detail = str(err_j.get("message") or "")[:120]
+            except Exception:
+                pass
+
+            stories_out.append({
+                "platform": "instagram",
+                "story_id": sid,
+                "brand_key": brand_key,
+                "brand_name": brand_name,
+                "media_type": media_type,
+                "media_id": sid,
+                "thumbnail_url": thumb_url,
+                "permalink": permalink,
+                "caption": caption,
+                "posted_ts": posted_ts,
+                "posted_at": _ts_to_vn_str(posted_ts),
+                "views": views,
+                "unique_viewers": unique_viewers,
+                "skip_rate": skip_rate,
+                "skip_detail": skip_detail,
+                "interactions": interactions,
+                "insights_status": insights_status,
+                "is_active": True,
+            })
+        return {"success": True, "stories": stories_out}
+    except Exception as e:
+        return {"success": False, "stories": stories_out, "error": str(e)}
+
+
+def sync_stories_to_db(brands_dict, brand_key="", platform=""):
+    """Đồng bộ song song Story Facebook & Instagram về SQLite published_stories."""
+    import workflow_db
+
+    target_brands = {}
+    b_clean = str(brand_key or "").strip()
+    if b_clean and b_clean.lower() not in ("all", "tất cả") and b_clean in (brands_dict or {}):
+        target_brands[b_clean] = brands_dict[b_clean]
+    else:
+        target_brands = dict(brands_dict or {})
+
+    p_clean = str(platform or "").strip().lower()
+    want_fb = p_clean in ("", "all", "tất cả", "facebook")
+    want_ig = p_clean in ("", "all", "tất cả", "instagram")
+
+    tasks = []
+    for bk, cfg in target_brands.items():
+        if want_fb and (cfg.get("facebook") or {}).get("page_id"):
+            tasks.append((bk, "facebook", cfg))
+        if want_ig and (cfg.get("instagram") or {}).get("ig_user_id"):
+            tasks.append((bk, "instagram", cfg))
+
+    if not tasks:
+        return {"synced": 0, "fb": 0, "ig": 0}
+
+    fb_synced = 0
+    ig_synced = 0
+
+    def _run_one(item):
+        bk, plat, cfg = item
+        if plat == "facebook":
+            res = fetch_facebook_stories(bk, cfg)
+        else:
+            res = fetch_instagram_stories(bk, cfg)
+        return bk, plat, res
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        for bk, plat, res in ex.map(_run_one, tasks):
+            if res.get("success"):
+                slist = res.get("stories") or []
+                if slist:
+                    workflow_db.upsert_published_stories(slist)
+                workflow_db.mark_expired_stories(bk, plat, [s["story_id"] for s in slist])
+                if plat == "facebook":
+                    fb_synced += len(slist)
+                else:
+                    ig_synced += len(slist)
+
+    return {"synced": fb_synced + ig_synced, "fb": fb_synced, "ig": ig_synced}
+
+
 if __name__ == "__main__":
 
     with open(os.path.join(POST_DIR, "config", "brands.json"), encoding="utf-8") as f:

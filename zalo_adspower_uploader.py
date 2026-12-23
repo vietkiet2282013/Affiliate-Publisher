@@ -3,7 +3,7 @@ import sys
 import subprocess
 import json
 import random
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 def record_zalo_post_history(brand_key: str, video_path: str, title: str, products: list, result_msg: str, schedule_time: Optional[str] = None):
     """Lưu lịch sử đăng Zalo Video vào file cấu hình độc lập để tra cứu."""
@@ -408,9 +408,9 @@ async def _async_upload_zalo_flow(
                     "folder_path": folder_path,
                 }]
 
-        if len(all_products) > 4:
-            products = all_products[:4]
-            log(f"📌 [Zalo Video] Phát hiện {len(all_products)} sản phẩm. Quy định: CHỈ LẤY 4 SẢN PHẨM ĐẦU TIÊN!")
+        if len(all_products) > 3:
+            products = all_products[:3]
+            log(f"📌 [Zalo Video] Phát hiện {len(all_products)} sản phẩm. Quy định: CHỈ LẤY TỐI ĐA 3 SẢN PHẨM ĐẦU TIÊN!")
         else:
             products = all_products
 
@@ -1562,8 +1562,9 @@ def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_c
             log_cb(f"  ❌ Không nạp được ảnh vào modal Zalo Shop cho '{p_name[:35]}...'!")
             return False
 
-        # Điền tên và link sản phẩm
-        fill_js = f"""
+        # Điền tên (giới hạn <= 80 ký tự tránh vượt maxLength Zalo) và chọn radio ngoài nền tảng trước
+        safe_p_name = (p_name or "").strip()[:80]
+        fill_step1_js = f"""
         (() => {{
             function setInput(el, val) {{
                 if (!el) return false;
@@ -1573,41 +1574,66 @@ def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_c
                 el.dispatchEvent(new Event('change', {{ bubbles: true }}));
                 return true;
             }}
-            const modal = document.querySelector('.ant-modal');
+            const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
             if (!modal) return false;
-            setInput(modal.querySelector('input[name="name"]'), {json.dumps(p_name)});
+            setInput(modal.querySelector('input[name="name"]'), {json.dumps(safe_p_name)});
             const radios = Array.from(modal.querySelectorAll('.ant-radio-wrapper'));
-            const outRadio = radios.find(r => r.innerText.includes('ngoài nền tảng'));
+            const outRadio = radios.find(r => (r.innerText || '').includes('ngoài nền tảng'));
             if (outRadio && !outRadio.classList.contains('ant-radio-wrapper-checked')) {{
                 outRadio.click();
             }}
+            return true;
+        }})()
+        """
+        client.eval(fill_step1_js)
+        time.sleep(0.5)
+
+        # Điền link sản phẩm sau khi radio đã render xong input[name="link"]
+        fill_step2_js = f"""
+        (() => {{
+            function setInput(el, val) {{
+                if (!el) return false;
+                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                setter.call(el, val);
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                return true;
+            }}
+            const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+            if (!modal) return false;
             setInput(modal.querySelector('input[name="link"]'), {json.dumps(z_link)});
             return true;
         }})()
         """
-        client.eval(fill_js)
+        client.eval(fill_step2_js)
         time.sleep(0.5)
 
-        # Bấm Hoàn tất
-        client.eval("""
+        # Bấm Hoàn tất trên đúng modal đang hiển thị + tự bấm lại nếu ảnh vừa mới tải xong
+        click_done_js = """
         (() => {
-            const modal = document.querySelector('.ant-modal');
-            if (!modal) return;
-            const btn = Array.from(modal.querySelectorAll('button')).find(b => (b.innerText||'').includes('Hoàn tất'));
-            if (btn) btn.click();
+            const modals = Array.from(document.querySelectorAll('.ant-modal')).filter(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+            const modal = modals.find(m => (m.innerText || '').includes('Thông tin cơ bản')) || modals[0];
+            if (!modal) return "no_modal";
+            const btn = Array.from(modal.querySelectorAll('button')).find(b => (b.innerText || '').includes('Hoàn tất'));
+            if (!btn) return "no_btn";
+            if (btn.disabled || btn.classList.contains('ant-btn-loading')) return "loading";
+            btn.click();
+            return "clicked";
         })()
-        """)
+        """
+        client.eval(click_done_js)
 
         saved_ok = False
         modal_err = ""
-        for _ in range(12):
+        for step_i in range(16):
             time.sleep(1.0)
             st_raw = client.eval("""
             JSON.stringify((() => {
-                const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                const modals = Array.from(document.querySelectorAll('.ant-modal')).filter(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                const mainModal = modals.find(m => (m.innerText || '').includes('Thông tin cơ bản')) || modals[0];
                 const errEl = document.querySelector('.ant-form-item-explain-error, .ant-message-error');
                 const errTxt = errEl ? (errEl.innerText || '').trim() : '';
-                return { modalOpen: !!modal, errTxt };
+                return { modalOpen: !!mainModal, errTxt };
             })())
             """)
             try:
@@ -1619,10 +1645,27 @@ def sync_zalo_shop_native(client: NativeZaloBrowserClient, products: list, log_c
             if st_save and not st_save.get("modalOpen"):
                 saved_ok = True
                 break
+            # Nếu sau 2s, 5s, 8s modal vẫn mở và chưa có lỗi validate -> bấm lại Hoàn tất (phòng lúc đầu ảnh đang upload)
+            if step_i in (2, 5, 8) and not modal_err:
+                client.eval(click_done_js)
 
         if not saved_ok:
-            client.eval("document.querySelector('.ant-modal-close')?.click()")
-            log_cb(f"  ❌ Thêm sản phẩm '{p_name[:35]}...' bị khựng/lỗi trên Trang sản phẩm Zalo: {modal_err or 'Modal không đóng sau 12s'}")
+            # Đóng gọn modal + bấm 'Đóng' nếu hiện popup 'Xác nhận đóng' để không kẹt các sản phẩm sau
+            client.eval("""
+            (() => {
+                const modals = Array.from(document.querySelectorAll('.ant-modal')).filter(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                const topModal = modals[modals.length - 1];
+                if (topModal) topModal.querySelector('.ant-modal-close')?.click();
+            })()
+            """)
+            time.sleep(0.5)
+            client.eval("""
+            (() => {
+                const confirmBtn = Array.from(document.querySelectorAll('.ant-modal button')).find(b => (b.innerText || '').trim() === 'Đóng');
+                if (confirmBtn) confirmBtn.click();
+            })()
+            """)
+            log_cb(f"  ❌ Thêm sản phẩm '{p_name[:35]}...' bị khựng/lỗi trên Trang sản phẩm Zalo: {modal_err or 'Modal không đóng sau 16s'}")
             return False
 
         log_cb(f"  🎉 Đã lưu sản phẩm '{p_name[:35]}...' vào Trang sản phẩm Zalo!")
@@ -1691,7 +1734,7 @@ def upload_zalo_native_browser(
                     "orig_link": single.get("raw_link", ""),
                     "folder_path": folder_path,
                 }]
-        products = all_products[:4] if len(all_products) > 4 else all_products
+        products = all_products[:3] if len(all_products) > 3 else all_products
 
     for _p in (products or []):
         if isinstance(_p, dict) and not _p.get("folder_path"):
@@ -2366,9 +2409,9 @@ def upload_zalo_info_adspower(
                 "folder_path": folder_path,
             }]
 
-    if len(all_products) > 4:
-        prods_to_attach = all_products[:4]
-        log(f"📌 [Zalo Video] Phát hiện {len(all_products)} sản phẩm. Quy định: CHỈ LẤY 4 SẢN PHẨM ĐẦU TIÊN!")
+    if len(all_products) > 3:
+        prods_to_attach = all_products[:3]
+        log(f"📌 [Zalo Video] Phát hiện {len(all_products)} sản phẩm. Quy định: CHỈ LẤY TỐI ĐA 3 SẢN PHẨM ĐẦU TIÊN!")
     else:
         prods_to_attach = all_products
 
@@ -2500,8 +2543,8 @@ def extract_all_zalo_products(folder_path: str, csv_path: Optional[str] = None, 
             raw_items.append({"orig": raw_link, "zlink": raw_link, "title": name})
 
     # Quy tắc Zalo Video: Chỉ lấy tối đa 3 sản phẩm đầu tiên
-    if len(raw_items) > 4:
-        raw_items = raw_items[:4]
+    if len(raw_items) > 3:
+        raw_items = raw_items[:3]
 
     products = []
     idx = 1
@@ -2763,8 +2806,9 @@ async def _async_sync_zalo_shop(
                 failed_list.append(p_name)
                 continue
 
-            # Điền tên và link sản phẩm
-            fill_js = f"""
+            # Điền tên (giới hạn <= 80 ký tự tránh vượt maxLength Zalo) và chọn radio ngoài nền tảng trước
+            safe_p_name = (p_name or "").strip()[:80]
+            fill_step1_js = f"""
             (() => {{
                 function setInput(el, val) {{
                     if (!el) return false;
@@ -2774,44 +2818,67 @@ async def _async_sync_zalo_shop(
                     el.dispatchEvent(new Event('change', {{ bubbles: true }}));
                     return true;
                 }}
-                const modal = document.querySelector('.ant-modal');
+                const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
                 if (!modal) return false;
-                setInput(modal.querySelector('input[name="name"]'), {json.dumps(p_name)});
-                
-                // Chọn radio 'Mở liên kết ngoài nền tảng'
+                setInput(modal.querySelector('input[name="name"]'), {json.dumps(safe_p_name)});
                 const radios = Array.from(modal.querySelectorAll('.ant-radio-wrapper'));
-                const outRadio = radios.find(r => r.innerText.includes('ngoài nền tảng'));
+                const outRadio = radios.find(r => (r.innerText || '').includes('ngoài nền tảng'));
                 if (outRadio && !outRadio.classList.contains('ant-radio-wrapper-checked')) {{
                     outRadio.click();
                 }}
+                return true;
+            }})()
+            """
+            await c_sp.eval(fill_step1_js)
+            await asyncio.sleep(0.5)
+
+            # Điền link sản phẩm sau khi radio đã render xong input[name="link"]
+            fill_step2_js = f"""
+            (() => {{
+                function setInput(el, val) {{
+                    if (!el) return false;
+                    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                    setter.call(el, val);
+                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                    return true;
+                }}
+                const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                if (!modal) return false;
                 setInput(modal.querySelector('input[name="link"]'), {json.dumps(z_link)});
                 return true;
             }})()
             """
-            await c_sp.eval(fill_js)
+            await c_sp.eval(fill_step2_js)
             await asyncio.sleep(0.6)
 
-            # Click Hoàn tất
-            await c_sp.eval("""
+            # Click Hoàn tất trên đúng modal đang hiển thị + tự bấm lại nếu lúc đầu ảnh còn đang tải lên
+            click_done_js = """
             (() => {
-                const modal = document.querySelector('.ant-modal');
-                if (!modal) return;
-                const btn = Array.from(modal.querySelectorAll('button')).find(b => (b.innerText||'').includes('Hoàn tất'));
-                if (btn) btn.click();
+                const modals = Array.from(document.querySelectorAll('.ant-modal')).filter(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                const modal = modals.find(m => (m.innerText || '').includes('Thông tin cơ bản')) || modals[0];
+                if (!modal) return "no_modal";
+                const btn = Array.from(modal.querySelectorAll('button')).find(b => (b.innerText || '').includes('Hoàn tất'));
+                if (!btn) return "no_btn";
+                if (btn.disabled || btn.classList.contains('ant-btn-loading')) return "loading";
+                btn.click();
+                return "clicked";
             })()
-            """)
+            """
+            await c_sp.eval(click_done_js)
 
             # Xác nhận modal thực sự đóng (tránh khựng tại form lỗi ảnh/link)
             saved_ok = False
             modal_err = ""
-            for _ in range(12):
+            for step_i in range(16):
                 await asyncio.sleep(1.0)
                 st_save = await c_sp.eval("""
                 (() => {
-                    const modal = Array.from(document.querySelectorAll('.ant-modal')).find(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                    const modals = Array.from(document.querySelectorAll('.ant-modal')).filter(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                    const mainModal = modals.find(m => (m.innerText || '').includes('Thông tin cơ bản')) || modals[0];
                     const errEl = document.querySelector('.ant-form-item-explain-error, .ant-message-error');
                     const errTxt = errEl ? (errEl.innerText || '').trim() : '';
-                    return { modalOpen: !!modal, errTxt };
+                    return { modalOpen: !!mainModal, errTxt };
                 })()
                 """)
                 if isinstance(st_save, dict):
@@ -2820,10 +2887,25 @@ async def _async_sync_zalo_shop(
                     if not st_save.get("modalOpen"):
                         saved_ok = True
                         break
+                if step_i in (2, 5, 8) and not modal_err:
+                    await c_sp.eval(click_done_js)
 
             if not saved_ok:
-                await c_sp.eval("document.querySelector('.ant-modal-close')?.click()")
-                log(f"  ❌ Thêm sản phẩm '{p_name[:35]}...' bị khựng/lỗi trên Trang sản phẩm Zalo: {modal_err or 'Modal không đóng sau 12s'}")
+                await c_sp.eval("""
+                (() => {
+                    const modals = Array.from(document.querySelectorAll('.ant-modal')).filter(m => window.getComputedStyle(m).display !== 'none' && m.offsetParent !== null);
+                    const topModal = modals[modals.length - 1];
+                    if (topModal) topModal.querySelector('.ant-modal-close')?.click();
+                })()
+                """)
+                await asyncio.sleep(0.5)
+                await c_sp.eval("""
+                (() => {
+                    const confirmBtn = Array.from(document.querySelectorAll('.ant-modal button')).find(b => (b.innerText || '').trim() === 'Đóng');
+                    if (confirmBtn) confirmBtn.click();
+                })()
+                """)
+                log(f"  ❌ Thêm sản phẩm '{p_name[:35]}...' bị khựng/lỗi trên Trang sản phẩm Zalo: {modal_err or 'Modal không đóng sau 16s'}")
                 failed_list.append(p_name)
                 continue
 

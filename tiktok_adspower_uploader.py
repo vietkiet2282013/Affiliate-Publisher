@@ -21,7 +21,7 @@ import subprocess
 import urllib.request
 import requests
 import websockets
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 
 try:
     from hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
@@ -329,8 +329,22 @@ class CDPClient:
                     continue
                 raise
 
-    async def insert_text(self, text: str):
-        await self.call("Input.insertText", {"text": text})
+    async def insert_text(self, text: str, human_like: bool = True):
+        raw = str(text or "")
+        if not raw:
+            return
+        if not human_like:
+            await self.call("Input.insertText", {"text": raw})
+            return
+        import random as _rnd
+        for ch in raw:
+            await self.call("Input.insertText", {"text": ch})
+            if ch in ".!?,;:\n":
+                await asyncio.sleep(_rnd.uniform(0.075, 0.16))
+            elif ch == " ":
+                await asyncio.sleep(_rnd.uniform(0.032, 0.08))
+            else:
+                await asyncio.sleep(_rnd.uniform(0.022, 0.058))
 
 
 def format_tiktok_title_and_tags(title: str, caption: str, tags: list, max_hashtags: int = 4) -> str:
@@ -375,7 +389,8 @@ async def _async_upload_tiktok_flow(
     full_content: str,
     cdp_port: int,
     log,
-    as_draft: bool = False
+    as_draft: bool = False,
+    media_paths: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     log("🌐 Đang mở TikTok Studio (https://www.tiktok.com/tiktokstudio/content) trên tab mới...")
     new_tab = requests.put(
@@ -482,10 +497,11 @@ async def _async_upload_tiktok_flow(
         if not node or not node.get("nodeId"):
             return {"success": False, "error": "Không lấy được nodeId của ô upload file TikTok!"}
 
-        log(f"  🎬 Đang nạp video vào TikTok qua CDP DOM: {os.path.basename(video_path)}...")
+        files_to_attach = [os.path.abspath(p) for p in (media_paths or []) if p and os.path.exists(p)] or [os.path.abspath(video_path)]
+        log(f"  🎬 Đang nạp {len(files_to_attach)} file vào TikTok qua CDP DOM...")
         await client.call("DOM.setFileInputFiles", {
             "nodeId": node["nodeId"],
-            "files": [os.path.abspath(video_path)]
+            "files": files_to_attach
         })
         log("  ⏳ Đã nạp file video vào TikTok Studio. Đang chờ giao diện biên tập...")
 
@@ -701,7 +717,8 @@ def upload_tiktok_info_adspower(
     adspower_id: Optional[str] = None,
     brand_key: Optional[str] = None,
     log_cb=None,
-    as_draft: bool = False
+    as_draft: bool = False,
+    media_paths: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Kết nối tới trình duyệt AdsPower qua Direct CDP WebSocket:
@@ -740,7 +757,8 @@ def upload_tiktok_info_adspower(
             full_content=full_content,
             cdp_port=cdp_port,
             log=log,
-            as_draft=as_draft
+            as_draft=as_draft,
+            media_paths=media_paths,
         )
         try:
             loop = asyncio.get_event_loop()

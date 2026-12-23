@@ -88,3 +88,123 @@ def build_clean_hashtags_string(tags: List[str], max_tags: Optional[int] = None)
             if max_tags and len(selected) >= max_tags:
                 break
     return " ".join(selected)
+
+
+def fit_caption_preserving_hashtags(text: str, max_len: int) -> str:
+    """
+    Rút gọn caption về <= max_len ký tự NHƯNG LUÔN GIỮ NGUYÊN toàn bộ dòng hashtag ở cuối.
+    Nếu caption đã ngắn hơn hoặc bằng max_len thì giữ nguyên 100%.
+    """
+    s = str(text or "").strip()
+    if not s or max_len <= 0 or len(s) <= max_len:
+        return s
+
+    # Tách tất cả hashtag ở cuối (hoặc trong bài) để không bao giờ bị cắt mất
+    lines = s.splitlines()
+    tail_tag_lines = []
+    while lines:
+        last_ln = lines[-1].strip()
+        if not last_ln:
+            lines.pop()
+            continue
+        tokens = last_ln.split()
+        if tokens and all(tok.startswith("#") for tok in tokens):
+            tail_tag_lines.insert(0, last_ln)
+            lines.pop()
+        else:
+            break
+
+    if tail_tag_lines:
+        tags_block = " ".join(tail_tag_lines).strip()
+        body = "\n".join(lines).strip()
+    else:
+        # Không nằm riêng dòng cuối -> gom toàn bộ hashtag hiện có trong bài
+        found_tags = re.findall(r"#[^\s#]+", s)
+        tags_block = " ".join(dict.fromkeys(found_tags)) if found_tags else ""
+        body = re.sub(r"(?:^|\s)#[^\s#]+", "", s).strip() if tags_block else s
+
+    if not tags_block:
+        cut = s[: max(1, max_len - 3)].rstrip()
+        if " " in cut and len(cut) > 20:
+            cut = cut.rsplit(" ", 1)[0].rstrip(" ,;:-•")
+        return f"{cut}..."
+
+    # Nếu bản thân tags_block đã quá dài, cắt theo từng hashtag nguyên vẹn
+    if len(tags_block) >= max_len - 10:
+        kept = []
+        for tg in tags_block.split():
+            cand = " ".join(kept + [tg])
+            if len(cand) <= max_len:
+                kept.append(tg)
+        return " ".join(kept) if kept else tags_block[:max_len]
+
+    sep = "\n\n"
+    avail_body = max_len - len(tags_block) - len(sep)
+    if avail_body <= 10:
+        return tags_block[:max_len]
+
+    if len(body) <= avail_body:
+        return f"{body}{sep}{tags_block}"
+
+    # Cắt body gọn ở cuối từ hoặc cuối dòng rồi nối '...' + dòng hashtag nguyên vẹn
+    trimmed = body[: max(1, avail_body - 3)].rstrip()
+    if " " in trimmed and len(trimmed) > 20:
+        trimmed = trimmed.rsplit(" ", 1)[0].rstrip(" ,;:-•")
+    return f"{trimmed}...{sep}{tags_block}"
+
+
+def strip_comment_cta_phrases(text: str) -> str:
+    """
+    Loại bỏ hoàn toàn các câu CTA kiểu 'Link ở dưới phần bình luận nha',
+    'Xem chi tiết và link mua sản phẩm dưới bình luận nhé', 'Link ở comment/bio...'
+    khỏi caption Facebook (nhưng vẫn giữ nguyên nội dung chính và toàn bộ hashtag).
+    """
+    if not text:
+        return ""
+    cta_keywords = (
+        "ở phần bình luận", "dưới phần bình luận", "trong phần bình luận", "tại phần bình luận", "phần bình luận",
+        "ở bình luận", "dưới bình luận", "trong bình luận", "tại bình luận",
+        "mục bình luận", "bình luận nhé", "bình luận nha", "bình luận nè", "bình luận bên dưới",
+        "ở comment", "dưới comment", "trong comment", "tại comment", "phần comment", "mục comment",
+        "comment nhé", "comment nha", "comment nè",
+        "ở cmt", "dưới cmt", "trong cmt", "tại cmt", "cmt nhé", "cmt nha", "cmt nè",
+        "link ở cmt", "link ở comment", "link dưới comment", "link dưới cmt", "link dưới bình luận", "link ở bình luận",
+        "link sản phẩm ở", "link sản phẩm dưới", "link sp ở", "link sp dưới",
+        "link mua ở", "link mua dưới", "link mua sản phẩm dưới", "link săn sale chính hãng",
+        "xem chi tiết và link mua", "bình luận/bio", "comment/bio", "dưới bio", "ở bio", "link ở bio", "link trên bio",
+        "ghim dưới comment", "ghim ở comment", "ghim dưới bình luận", "ghim ở bình luận",
+        "ghim đầu comment", "ghim đầu bình luận", "để ngay dưới bình luận", "để sẵn dưới bình luận",
+    )
+    out_lines = []
+    for raw_line in str(text).splitlines():
+        st = raw_line.strip()
+        if not st:
+            out_lines.append("")
+            continue
+        low = st.lower()
+        if not any(kw in low for kw in cta_keywords):
+            out_lines.append(raw_line)
+            continue
+        # Tách câu để giữ lại câu không phải CTA (ví dụ nếu hashtag hoặc câu review nằm cùng dòng)
+        parts = re.split(r"([.!?\n])", raw_line)
+        kept = []
+        for i in range(0, len(parts), 2):
+            sent = parts[i]
+            punct = parts[i + 1] if i + 1 < len(parts) else ""
+            full_s = sent + punct
+            if any(kw in full_s.lower() for kw in cta_keywords):
+                # Nếu trong câu bị xóa có chứa hashtag thì vẫn cứu các hashtag đó
+                tags_in_sent = re.findall(r"#[^\s#]+", full_s)
+                if tags_in_sent:
+                    kept.append(" ".join(tags_in_sent))
+                continue
+            if full_s.strip():
+                kept.append(full_s.strip())
+        rebuilt = " ".join(kept).strip()
+        rebuilt = re.sub(r"^[👉👇🔗📌📍\-\*]+\s*", "", rebuilt).strip()
+        rebuilt = re.sub(r"\s*[👉👇🔗]+$", "", rebuilt).strip()
+        if rebuilt:
+            out_lines.append(rebuilt)
+    res = "\n".join(out_lines)
+    res = re.sub(r"\n{3,}", "\n\n", res).strip()
+    return res

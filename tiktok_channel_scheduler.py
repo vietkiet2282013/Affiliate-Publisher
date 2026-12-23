@@ -945,13 +945,8 @@ class TikTokChannelScheduler:
             self.log(f"  ❌ Lỗi khi tải video #{idx}: {e}")
             return False
         finally:
-            # Luôn đóng tab để tiết kiệm bộ nhớ
-            if tab_id:
-                try:
-                    requests.get(f"http://127.0.0.1:{port}/json/close/{tab_id}", timeout=5)
-                except:
-                    pass
-                self._current_tab_id = None
+            # Giữ nguyên tab TikTok Studio (không tự động đóng tab)
+            self._current_tab_id = None
 
 
 # Quản lý Singleton cho các kênh

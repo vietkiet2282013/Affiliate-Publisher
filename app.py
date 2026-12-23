@@ -1077,10 +1077,15 @@ def _infer_successful_platforms_from_task(task_obj):
     if isinstance(res, dict):
         for k, val in res.items():
             kl = str(k).strip().lower()
-            if kl in ("facebook", "youtube", "threads", "instagram", "tiktok", "zalo"):
+            plat_norm = (
+                "shopee_video" if kl in ("shopee_video", "shopee video")
+                else ("zalo" if kl in ("zalo", "zalo video")
+                else ("pinterest" if kl in ("pinterest", "pin") else kl))
+            )
+            if plat_norm in ("facebook", "youtube", "threads", "instagram", "tiktok", "zalo", "shopee_video", "pinterest"):
                 sval = str(val or "").lower()
-                if sval and ("lỗi" not in sval and "thất bại" not in sval and "❌" not in sval):
-                    succ.add(kl)
+                if sval and not any(bad in sval for bad in ("lỗi", "thất bại", "❌", "hủy", "chưa đăng", "chưa xong", "cancelled", "canceled", "timeout", "bỏ qua")):
+                    succ.add(plat_norm)
     logs_blob = "\n".join(str(x) for x in (task_obj.get("logs") or []))
     succ_markers = {
         "facebook": (
@@ -1119,6 +1124,15 @@ def _infer_successful_platforms_from_task(task_obj):
         "zalo": (
             "✅ Zalo Creator:",
             "✅ [Zalo Video Native]",
+        ),
+        "shopee_video": (
+            "✅ Shopee Video:",
+            "✅ Đã đăng video lên Shopee Video",
+        ),
+        "pinterest": (
+            "✅ Pinterest:",
+            "✅ Đã đăng Pin Video lên Pinterest",
+            "✅ [Pinterest AdsPower]",
         ),
     }
     for pname, markers in succ_markers.items():
@@ -1502,6 +1516,17 @@ def _push_macos_task_notification(task: dict):
                 detail = " | ".join(parts) if parts else (task.get("progress_detail") or "Đăng thất bại")
                 body = f"{vname}\n{detail}".strip()
                 sound = "Basso"
+            try:
+                from notification_history import record_notification
+                record_notification(
+                    title=title,
+                    body=body,
+                    level="success" if st == "COMPLETED" else "error",
+                    source=f"upload:{brand}",
+                    sound=sound,
+                )
+            except Exception:
+                pass
             as_code = 'on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run'
             import subprocess
             subprocess.Popen(
@@ -6478,51 +6503,8 @@ def format_affiliate_comments(products, brand_key, comment_templates=None):
 
             unique_products.append(p)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    products = unique_products
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+    # Giới hạn cứng tối đa 3 sản phẩm affiliate cho mỗi nền tảng
+    products = unique_products[:3]
 
     if not products:
 
@@ -10733,7 +10715,13 @@ CHANNEL_SUB_ID3 = {
 
 
     "yeu_da_hon_bo": "yeudahonbo",
-    "tram_sac_tam_hon": "tramsactamhon"
+    "tram_sac_tam_hon": "tramsactamhon",
+    "o_chuot_5_0": "ochuot50",
+    "tu_do_khong_day": "tudokhongday",
+    "luong_bay_theo_gio": "luongbaytheogio",
+    "hoi_luoi_viec_nha": "hoiluoiviecnha",
+    "sen_cay_thue": "sencaythue",
+    "boc_phot_quang_cao": "bocphotquangcao"
 }
 
 
@@ -22831,21 +22819,7 @@ def index():
 
 
             "platforms": cur_plats,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            "adspower_id": v.get("adspower_id", ""),
             "default_tags": BRAND_DEFAULT_HASHTAGS.get(k, [])
 
 
@@ -23472,7 +23446,40 @@ def _run_instagram_adspower_upload(
     task_id, task, brand_key, brand_name, b_data, video_path, title, caption,
     comments_list_ig, comments_list, adspower_target, results, successful_platforms, failed_platforms, task_log
 ):
-    """Chạy đăng Instagram Reels qua AdsPower (Mac cục bộ hoặc Windows Worker tùy adspower_target)."""
+    """Chạy đăng Instagram Reels qua AdsPower (Mac cục bộ hoặc Windows Worker tùy adspower_target).
+    Riêng kênh Yêu Da Hơn Bồ (yeu_da_hon_bo) luôn chạy trên Google Chrome cục bộ của máy Mac.
+    """
+    if str(brand_key or "").lower().strip() == "yeu_da_hon_bo":
+        try:
+            from chrome_mac_poster import post_instagram_chrome
+            ig_caption, ig_cmts_to_post = apply_ig_reels_link_mode(caption, comments_list_ig, comments_list)
+            expected_ig_user = (b_data.get("instagram", {}) or {}).get("username") or "yeudahonbo"
+            task["logs"].append("🌐 [Chrome Mac] Kênh Yêu Da Hơn Bồ: tự động chuyển Instagram Reels sang Google Chrome trên máy Mac (bỏ qua AdsPower)...")
+            res_cm = post_instagram_chrome(
+                video_path=video_path,
+                title=title,
+                caption=ig_caption,
+                comments=ig_cmts_to_post,
+                expected_username=expected_ig_user,
+                log_cb=lambda msg: task["logs"].append(f"  {msg}"),
+            )
+            if res_cm and res_cm.get("success"):
+                ig_url = res_cm.get("url") or f"https://www.instagram.com/{expected_ig_user}/"
+                results["Instagram"] = f"Đã đăng qua Chrome Mac ({ig_url})"
+                successful_platforms.append("instagram")
+                task["logs"].append(f"  ✅ Instagram Reels (Chrome Mac) thành công: {ig_url}")
+            else:
+                err_m = (res_cm or {}).get("error") or "Lỗi đăng Instagram qua Chrome Mac"
+                results["Instagram"] = f"Thất bại (Chrome Mac): {err_m}"
+                failed_platforms.append("instagram")
+                task["logs"].append(f"  ❌ Instagram Reels (Chrome Mac) thất bại: {err_m}")
+            return
+        except Exception as _ecm:
+            results["Instagram"] = f"Lỗi Chrome Mac Instagram: {_ecm}"
+            failed_platforms.append("instagram")
+            task["logs"].append(f"  ❌ Ngoại lệ Instagram Chrome Mac: {_ecm}")
+            return
+
     adspower_id = b_data.get("adspower_id")
     if not adspower_id:
         results["Instagram"] = "Thất bại: Kênh chưa cấu hình adspower_id"
@@ -28005,19 +28012,9 @@ def _build_yt_description(
 
                 seen_urls.add(u_key)
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+                # Giới hạn cứng tối đa 3 link sản phẩm trong mô tả YouTube
+                if len(injected_urls) >= 3:
+                    break
 
                 injected_urls.append(raw_u)
 
@@ -29890,23 +29887,62 @@ def _execute_upload_task(task_id, params):
 
     brand_key = params["brand_key"]
 
+    def _resolve_moved_video_path_local(vp):
+        if not vp or os.path.exists(vp):
+            return vp
+        try:
+            import unicodedata as _ud
+            norm_vp = _ud.normalize("NFC", vp)
+            if os.path.exists(norm_vp):
+                return norm_vp
+            # Hoán đổi 'video chưa đăng' <-> 'video đã đăng' và 'video dài chưa đăng' <-> 'video dài đã đăng'
+            swaps = [
+                ("video chưa đăng", "video đã đăng"),
+                ("Video chưa đăng", "video đã đăng"),
+                ("Video chưa đăng", "Video đã đăng"),
+                ("video chưa đăng", "Video đã đăng"),
+                ("video dài chưa đăng", "video dài đã đăng"),
+                ("Video dài chưa đăng", "video dài đã đăng"),
+                ("Video dài chưa đăng", "Video dài đã đăng"),
+                ("video dài chưa đăng", "Video dài đã đăng"),
+                ("video đã đăng", "video chưa đăng"),
+                ("Video đã đăng", "Video chưa đăng"),
+                ("video dài đã đăng", "video dài chưa đăng"),
+            ]
+            for old_s, new_s in swaps:
+                if old_s in norm_vp:
+                    cand = norm_vp.replace(old_s, new_s, 1)
+                    if os.path.exists(cand):
+                        return cand
+            # Fallback: tìm trong thư mục Video_việt_hóa của cùng kênh theo đúng <folder_clip>/<filename>
+            target_file = _ud.normalize("NFC", os.path.basename(vp)).lower()
+            target_parent = _ud.normalize("NFC", os.path.basename(os.path.dirname(vp))).lower()
+            parts = norm_vp.split(os.sep)
+            vh_idx = next((i for i, p in enumerate(parts) if _ud.normalize("NFC", p).lower() in ("video_việt_hóa", "video việt hóa")), -1)
+            if vh_idx >= 0:
+                vh_root = os.sep.join(parts[:vh_idx + 1])
+                if os.path.isdir(vh_root):
+                    fallback_hit = None
+                    for r_dir, _, r_files in os.walk(vh_root):
+                        for rf in r_files:
+                            if _ud.normalize("NFC", rf).lower() == target_file:
+                                full_c = os.path.join(r_dir, rf)
+                                if _ud.normalize("NFC", os.path.basename(r_dir)).lower() == target_parent:
+                                    return full_c
+                                if not fallback_hit:
+                                    fallback_hit = full_c
+                    if fallback_hit:
+                        return fallback_hit
+        except Exception:
+            pass
+        return vp
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-    video_path = params["video_path"]
-
-
+    orig_video_path = params["video_path"]
+    video_path = _resolve_moved_video_path_local(orig_video_path)
+    if video_path != orig_video_path and video_path and os.path.exists(video_path):
+        params["video_path"] = video_path
+        task["video_path"] = video_path
+        task_log(f"📂 Video đã được chuyển sang thư mục mới, tự động cập nhật đường dẫn: {video_path}")
 
     strict_mode = params.get("strict_mode", True)
     if strict_mode is False or str(strict_mode).strip().lower() in ("false", "0", "off", "no", "chopheptheu", "cho_phep_thieu", "chopheptheu..."):
@@ -29919,7 +29955,11 @@ def _execute_upload_task(task_id, params):
     # KIỂM TRA CHẶN LỖI: Thư mục chứa video bắt buộc phải có file CSV link sản phẩm (Chỉ chặn khi strict_mode = True)
     v_folder = os.path.dirname(os.path.abspath(video_path)) if video_path else ""
     csv_files_in_vfolder = [f for f in os.listdir(v_folder) if f.lower().endswith('.csv')] if (v_folder and os.path.exists(v_folder) and os.path.isdir(v_folder)) else []
-    if not csv_files_in_vfolder:
+    if csv_files_in_vfolder:
+        cur_excel = (params.get("excel_path") or "").strip()
+        if not cur_excel or not os.path.exists(cur_excel):
+            params["excel_path"] = os.path.join(v_folder, csv_files_in_vfolder[0])
+    if not csv_files_in_vfolder and params.get("platforms") != ["shopee_video"]:
         if strict_mode:
             err_msg = f"❌ DỪNG ĐĂNG: Thư mục video '{os.path.basename(v_folder)}' chưa có file CSV link sản phẩm! Không được phép đăng."
             task["status"] = "FAILED"
@@ -30811,6 +30851,8 @@ def _execute_upload_task(task_id, params):
 
     comments_list_th = get_platform_comments(products, "threads", brand_key, templates)
 
+    comments_list_pin = get_platform_comments(products, "pinterest", brand_key, templates)
+
 
 
 
@@ -30858,6 +30900,8 @@ def _execute_upload_task(task_id, params):
 
 
     for p_target in platforms:
+        if p_target in ("shopee_video", "pinterest"):
+            continue
 
 
 
@@ -31018,6 +31062,7 @@ def _execute_upload_task(task_id, params):
 
 
     b_data = brands[brand_key]
+    brand_name = b_data.get("name", brand_key)
 
 
 
@@ -32022,19 +32067,41 @@ def _execute_upload_task(task_id, params):
         )
         if win_adspower_plats:
             ig_caption_win, ig_cmts_win = apply_ig_reels_link_mode(caption, comments_list_ig, comments_list)
+            pin_link_win = _resolve_pinterest_task_link(
+                products=products,
+                comments_pin=comments_list_pin,
+                comments_fallback=comments_list,
+                video_path=video_path,
+            )
             win_comments_map = {
                 "instagram": ig_cmts_win,
                 "threads": comments_list_th or comments_list or [],
                 "facebook": comments_list_fb or comments_list or [],
                 "youtube": comments_list_yt or comments_list or [],
+                "pinterest": [pin_link_win] if pin_link_win else (comments_list_pin or comments_list or []),
             }
-            win_caption_map = {"instagram": ig_caption_win}
+            win_yt_desc, _, _ = _build_yt_description(
+                description=caption,
+                tags=combined_tags_list,
+                comments_list_yt=comments_list_yt,
+                products=products,
+                brand_key=brand_key,
+                video_path=video_path,
+                title=title,
+            )
+            win_yt_title = clean_yt_comment_ctas(_build_yt_title(title, combined_tags_list))
+            win_caption_map = {
+                "instagram": ig_caption_win,
+                "youtube": clean_yt_comment_ctas(win_yt_desc),
+            }
             win_expected_users = {
                 "instagram": b_data.get("instagram", {}).get("username"),
                 "threads": b_data.get("threads", {}).get("username"),
             }
             brand_display_win = b_data.get("name", brand_key)
-            win_tags = [brand_display_win] + (youtube_tags or []) + default_tags
+            win_tags = list(combined_tags_list or [])
+            if not win_tags:
+                win_tags = [brand_display_win] + (youtube_tags or []) + default_tags
             win_res = execute_adspower_platforms_on_windows(
                 task_id=task_id,
                 task=task,
@@ -32054,6 +32121,7 @@ def _execute_upload_task(task_id, params):
                 tiktok_as_draft=tiktok_as_draft_flag,
                 schedule_time=schedule_time if is_scheduled else None,
                 caption_map=win_caption_map,
+                title_map={"youtube": win_yt_title},
             )
             results.update(win_res.get("results") or {})
             for _sp in (win_res.get("successful_platforms") or []):
@@ -33021,16 +33089,124 @@ def _execute_upload_task(task_id, params):
 
         task["progress"] = int(completed_count / total_platforms * 100)
 
+    # 0.9. SHOPEE VIDEO (iPhone Mirroring + AirDrop ONLY)
+    if "shopee_video" in platforms:
+        if task_id in cancelled_tasks or task_id in SHOPEE_IOS_CANCELLED:
+            task["status"] = "CANCELLED"
+            task["current_platform"] = None
+            task["progress_detail"] = "Đã hủy bởi người dùng"
+            task["logs"].append("🛑 Tác vụ đã được người dùng nhấn HỦY ĐĂNG!")
+            save_persisted_tasks()
+            return
+        task["current_platform"] = "shopee_video"
+        task["progress"] = max(task.get("progress", 0), 15)
+        task["progress_detail"] = "Shopee Video (AirDrop ➔ Phản chiếu iPhone)..."
+        task_log("▶️ [Shopee Video] Đang kiểm tra Phản chiếu iPhone & gửi video qua AirDrop...")
+        try:
+            try:
+                from post1.shopee_video_ios_uploader import upload_shopee_video_ios
+            except ImportError:
+                from shopee_video_ios_uploader import upload_shopee_video_ios
+
+            def _sp_log(m):
+                task_log(str(m))
+                task["progress_detail"] = str(m)
+                with SHOPEE_IOS_LOCK:
+                    if task_id in SHOPEE_IOS_TASKS:
+                        SHOPEE_IOS_TASKS[task_id]["logs"].append(str(m))
+                        SHOPEE_IOS_TASKS[task_id]["message"] = str(m)
+
+            res_sp = upload_shopee_video_ios(
+                video_path=video_path,
+                title=title,
+                caption=caption,
+                tags=(youtube_tags or []) + default_tags,
+                brand_key=brand_key,
+                auto_publish=bool(params.get("auto_publish", True)),
+                import_to_photos=True,
+                cancel_check=lambda: (task_id in cancelled_tasks) or (task_id in SHOPEE_IOS_CANCELLED),
+                log_cb=_sp_log,
+            )
+            if res_sp.get("cancelled") or task_id in cancelled_tasks or task_id in SHOPEE_IOS_CANCELLED:
+                err_c = res_sp.get("error") or "Đã hủy đăng Shopee Video!"
+                task["status"] = "CANCELLED"
+                task["current_platform"] = None
+                task["progress_detail"] = err_c
+                if "Đã hủy" not in "\n".join(task["logs"][-2:]):
+                    task_log(f"🛑 {err_c}")
+                active_task_threads.discard(task_id)
+                save_persisted_tasks()
+                return
+            if res_sp.get("success"):
+                msg_sp = res_sp.get("message") or "Đã đăng video lên Shopee Video qua Phản chiếu iPhone!"
+                results["Shopee Video"] = msg_sp
+                successful_platforms.append("shopee_video")
+                task_log(f"✅ Shopee Video: {msg_sp}")
+            else:
+                err_sp = res_sp.get("error") or "Đăng Shopee Video thất bại!"
+                results["Shopee Video"] = f"Thất bại: {err_sp}"
+                failed_platforms.append("shopee_video")
+                task_log(f"❌ Shopee Video thất bại: {err_sp}")
+        except Exception as _esp:
+            results["Shopee Video"] = f"Lỗi: {_esp}"
+            failed_platforms.append("shopee_video")
+            task_log(f"❌ Lỗi Shopee Video: {_esp}")
+        completed_count += 1
+        task["progress"] = int(completed_count / total_platforms * 100)
 
 
-
-
-
-
-
-
-
-
+    # 0.10. PINTEREST (ADSPOWER LOCAL - NẾU KHÔNG CHẠY QUA REMOTE WORKER)
+    if "pinterest" in platforms:
+        if task_id in cancelled_tasks:
+            task_log("🛑 Tác vụ đã bị hủy trước khi đăng Pinterest.")
+            active_task_threads.discard(task_id)
+            save_persisted_tasks()
+            return
+        task["current_platform"] = "pinterest"
+        task["progress_detail"] = "📌 Đang đăng video & gắn liên kết lên Pinterest..."
+        task_log("📌 [Pinterest] Đang kết nối AdsPower, tải video & gắn link ở ô Liên kết...")
+        pin_ads_id = brands.get(brand_key, {}).get("adspower_id")
+        pin_brand_name = brands.get(brand_key, {}).get("name", brand_key)
+        pin_link = _resolve_pinterest_task_link(
+            products=products,
+            comments_pin=comments_list_pin,
+            comments_fallback=comments_list,
+            video_path=video_path,
+        )
+        try:
+            try:
+                from post1.pinterest_adspower_uploader import upload_pinterest_info_adspower
+            except ImportError:
+                from pinterest_adspower_uploader import upload_pinterest_info_adspower
+            res_pin = upload_pinterest_info_adspower(
+                video_path=video_path,
+                title=title,
+                caption=caption,
+                affiliate_link=pin_link,
+                comments=comments_list_pin or comments_list,
+                products=products,
+                tags=(youtube_tags or []) + default_tags,
+                adspower_id=pin_ads_id,
+                brand_key=brand_key,
+                brand_name=pin_brand_name,
+                log_cb=task_log,
+            )
+            if res_pin.get("success"):
+                msg_pin = res_pin.get("message") or "Đã đăng Pin Video lên Pinterest!"
+                results["Pinterest"] = msg_pin
+                successful_platforms.append("pinterest")
+                task_log(f"✅ Pinterest: {msg_pin}")
+            else:
+                err_pin = res_pin.get("error") or "Đăng Pinterest thất bại!"
+                results["Pinterest"] = f"Thất bại: {err_pin}"
+                failed_platforms.append("pinterest")
+                task_log(f"❌ Pinterest thất bại: {err_pin}")
+        except Exception as _epin:
+            results["Pinterest"] = f"Lỗi: {_epin}"
+            failed_platforms.append("pinterest")
+            task_log(f"❌ Lỗi Pinterest: {_epin}")
+        completed_count += 1
+        task["progress"] = int(completed_count / total_platforms * 100)
 
 
 
@@ -34688,15 +34864,26 @@ def _execute_upload_task(task_id, params):
                 try:
                     from adspower_manual_poster import AdsPowerManualPoster
                     poster = AdsPowerManualPoster()
-                    yt_cmts = comments_list or []
+                    yt_cmts = comments_list_yt or comments_list or []
+                    yt_desc_mac, _, _ = _build_yt_description(
+                        description=caption,
+                        tags=combined_tags_list,
+                        comments_list_yt=yt_cmts,
+                        products=products,
+                        brand_key=brand_key,
+                        video_path=video_path,
+                        title=title,
+                    )
+                    yt_title_mac = clean_yt_comment_ctas(_build_yt_title(title, combined_tags_list))
                     res_yt = poster.post_all(
                         profile_id=adspower_id,
                         video_path=video_path,
-                        title=title,
-                        caption=caption,
+                        title=yt_title_mac,
+                        caption=clean_yt_comment_ctas(yt_desc_mac),
                         platforms=["youtube"],
                         comments_map={"youtube": yt_cmts},
                         privacy="public",
+                        tags=combined_tags_list if combined_tags_list else ["shorts", "review", "affiliate"],
                         progress_cb=lambda pct, msg: task["logs"].append(f"  [AdsPower YT {pct}%] {msg}")
                     )
                     if res_yt and res_yt.get("success"):
@@ -38400,12 +38587,16 @@ def _execute_upload_task(task_id, params):
 
             ig_mode = (upload_modes.get("instagram") if isinstance(upload_modes, dict) else None) or load_platform_upload_mode("instagram")
             if ig_mode == "adspower":
-                task["logs"].append("🚀 [Instagram] Đang đăng video qua trình duyệt AdsPower...")
-                task["progress_detail"] = "Instagram Reels (AdsPower)"
+                if str(brand_key or "").lower().strip() == "yeu_da_hon_bo":
+                    task["logs"].append("🌐 [Instagram] Kênh Yêu Da Hơn Bồ: mở 'Cửa sổ mới' trên Google Chrome máy Mac để đăng...")
+                    task["progress_detail"] = "Instagram Reels (Chrome Mac)"
+                else:
+                    task["logs"].append("🚀 [Instagram] Đang đăng video qua trình duyệt AdsPower...")
+                    task["progress_detail"] = "Instagram Reels (AdsPower)"
                 target_now = str(adspower_target or (task.get("params") or {}).get("adspower_target") or "mac").lower().strip()
                 _run_instagram_adspower_upload(
                     task_id, task, brand_key, brand_name, b_data, video_path, title, caption,
-                    [], comments_list, target_now, results, successful_platforms, failed_platforms, task_log
+                    comments_list_ig, comments_list, target_now, results, successful_platforms, failed_platforms, task_log
                 )
             else:
 
@@ -39473,6 +39664,25 @@ def _execute_upload_task(task_id, params):
 
 
 
+    if task_id in cancelled_tasks or task.get("status") == "CANCELLED":
+        _all_p_c = list(dict.fromkeys(task.get("platforms") or platforms or []))
+        _inferred_c = _infer_successful_platforms_from_task(task)
+        _succ_c = list(dict.fromkeys([p for p in (successful_platforms or []) if p] + [p for p in _all_p_c if p in _inferred_c]))
+        _unfinished_c = [p for p in _all_p_c if p not in _succ_c]
+        task["successful_platforms"] = _succ_c
+        task["failed_platforms"] = _unfinished_c
+        task["status"] = "CANCELLED"
+        if _unfinished_c:
+            task["progress_detail"] = f"Đã hủy giữa chừng — Xong {len(_succ_c)}/{len(_all_p_c)}, còn {len(_unfinished_c)} nền tảng chưa đăng ({', '.join(_unfinished_c)})"
+            task["logs"].append(
+                f"🛑 Đã dừng tác vụ theo yêu cầu! Đã đăng xong: {', '.join(_succ_c) if _succ_c else 'chưa có'} | "
+                f"Chưa đăng/lỗi ({len(_unfinished_c)}): {', '.join(_unfinished_c)}. Hãy bấm '🔁 Đăng lại' để đăng nốt các nền tảng còn lại!"
+            )
+        else:
+            task["progress_detail"] = "Đã hủy bởi người dùng"
+        save_persisted_tasks()
+        return
+
     if failed_platforms:
 
 
@@ -39586,6 +39796,86 @@ def _execute_upload_task(task_id, params):
 
 
             task["logs"].append(f"❌ Toàn bộ nền tảng ({', '.join(failed_platforms)}) đều thất bại!")
+
+        # TỰ ĐỘNG ĐĂNG LẠI NỀN TẢNG LỖI (theo số vòng cấu hình trên UI: inputAutoRetryRounds)
+        try:
+            _max_auto_retries = int(get_adspower_exec_settings().get("auto_retry_rounds", 2))
+            _cur_auto_round = int(params.get("_auto_retry_round") or 0)
+            _fatal_markers = ("lỗi bảo vệ kênh", "chưa đăng nhập", "chưa có file csv", "không tìm thấy file video")
+            _retriable_fails = []
+            for _fp in list(failed_platforms):
+                _r_val = str(results.get(_fp.capitalize()) or results.get(_fp) or "").lower()
+                if not any(_fm in _r_val for _fm in _fatal_markers):
+                    _retriable_fails.append(_fp)
+
+            if _retriable_fails and _cur_auto_round < _max_auto_retries and task_id not in cancelled_tasks:
+                _next_round = _cur_auto_round + 1
+                task["logs"].append(
+                    f"🔁 [Tự động đăng lại lỗi — Vòng {_next_round}/{_max_auto_retries}] "
+                    f"Sẽ tự động thử lại sau 15s cho: {', '.join(_retriable_fails)} (giữ nguyên các nền tảng đã thành công)..."
+                )
+
+                def _delayed_auto_retry(
+                    _orig_tid=task_id,
+                    _orig_task=task,
+                    _orig_params=dict(params),
+                    _fails=list(_retriable_fails),
+                    _next_r=_next_round,
+                    _max_r=_max_auto_retries,
+                ):
+                    for _s in range(15):
+                        if _orig_tid in cancelled_tasks:
+                            return
+                        time.sleep(1.0)
+                    if _orig_tid in cancelled_tasks:
+                        return
+                    try:
+                        _r_params = dict(_orig_params)
+                        _r_params["platforms"] = list(_fails)
+                        _r_params["_auto_retry_round"] = _next_r
+                        _r_params["is_scheduled"] = False
+                        _r_params["schedule_time"] = None
+                        # Nếu thư mục video vừa được tự động chuyển sang 'video đã đăng', cập nhật lại đường dẫn video mới nhất
+                        _vp = _r_params.get("video_path") or ""
+                        if _vp and not os.path.exists(_vp):
+                            _alt = _vp.replace("/video chưa đăng/", "/video đã đăng/").replace("/Video chưa đăng/", "/video đã đăng/")
+                            if os.path.exists(_alt):
+                                _r_params["video_path"] = _alt
+                        _new_tid = str(uuid.uuid4())[:8]
+                        _orig_task["status"] = "RETRIED"
+                        _orig_task["logs"].append(f"🔁 Đã tự động tạo tác vụ đăng lại #{_new_tid} (Vòng {_next_r}/{_max_r}) cho: {', '.join(_fails)}")
+                        tasks[_new_tid] = {
+                            "id": _new_tid,
+                            "brand_key": _r_params.get("brand_key"),
+                            "brand_name": _orig_task.get("brand_name") or _r_params.get("brand_key"),
+                            "status": "QUEUED",
+                            "progress": 0,
+                            "progress_detail": f"🔁 Tự động đăng lại lỗi (Vòng {_next_r}/{_max_r}): {', '.join(_fails)}",
+                            "current_platform": None,
+                            "logs": [
+                                f"🔁 TỰ ĐỘNG ĐĂNG LẠI LỖI (Vòng {_next_r}/{_max_r}) từ tác vụ #{_orig_tid}",
+                                f"🎯 Nền tảng thử lại: {', '.join(_fails)} (bỏ qua các nền tảng đã thành công)",
+                            ],
+                            "results": {},
+                            "successful_platforms": [],
+                            "failed_platforms": [],
+                            "created_at": datetime.now().strftime("%H:%M:%S"),
+                            "timestamp": datetime.now().isoformat(),
+                            "video_name": os.path.basename(_r_params.get("video_path", "")),
+                            "platforms": list(_fails),
+                            "schedule_display": "",
+                            "youtube_tags": _r_params.get("youtube_tags", []),
+                            "params": _r_params,
+                            "retried_from": _orig_tid,
+                        }
+                        save_persisted_tasks()
+                        run_upload_task(_new_tid, _r_params)
+                    except Exception as _e_ar:
+                        print(f"⚠️ Lỗi tự động đăng lại lỗi cho #{_orig_tid}: {_e_ar}")
+
+                threading.Thread(target=_delayed_auto_retry, daemon=True).start()
+        except Exception as _e_retry_chk:
+            print(f"⚠️ Lỗi kiểm tra auto-retry: {_e_retry_chk}")
 
 
 
@@ -39729,7 +40019,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-    should_move = (task.get("status") == "COMPLETED") or bool(successful_platforms)
+    should_move = bool(video_path and (successful_platforms or failed_platforms or task_id in cancelled_tasks or str(task.get("status") or "").upper() == "CANCELLED"))
 
 
 
@@ -40438,7 +40728,80 @@ def run_manual_adspower_task(task_id, params):
         manual_comments_map = dict(comments_map or {})
         if "instagram" in (platforms or []):
             manual_comments_map["instagram"] = ig_cmts_man
-        if adspower_target == "windows" and sys.platform != "win32":
+
+        # Đồng bộ 100% Tiêu đề, Mô tả & Hashtags/Tags YouTube giống như đăng qua API
+        manual_default_tags = BRAND_DEFAULT_HASHTAGS.get(brand_key, [])
+        manual_raw_tags = params.get("youtube_tags") or []
+        manual_combined_tags = []
+        _seen_mt = set()
+        for _mt in (list(manual_default_tags) + list(manual_raw_tags)):
+            _mt_c = str(_mt or "").strip()
+            if _mt_c and _mt_c.lower() not in _seen_mt:
+                _seen_mt.add(_mt_c.lower())
+                manual_combined_tags.append(_mt_c)
+        if not manual_combined_tags:
+            manual_combined_tags = ["shorts", "review", "affiliate"]
+        manual_yt_desc, _, _ = _build_yt_description(
+            description=caption,
+            tags=manual_combined_tags,
+            comments_list_yt=manual_comments_map.get("youtube") or [],
+            products=None,
+            brand_key=brand_key,
+            video_path=video_path,
+            title=title,
+        )
+        manual_yt_title = clean_yt_comment_ctas(_build_yt_title(title, manual_combined_tags))
+        manual_caption_map = {"youtube": clean_yt_comment_ctas(manual_yt_desc)}
+        if "instagram" in (platforms or []):
+            manual_caption_map["instagram"] = ig_caption_man
+        manual_title_map = {"youtube": manual_yt_title}
+
+        # Riêng kênh Yêu Da Hơn Bồ + Instagram: LUÔN đăng trên chính Chrome máy Mac này (kể cả khi chọn AdsPower Windows hay AdsPower Mac)
+        local_ig_results = {}
+        local_ig_succ = []
+        local_ig_fail = []
+        remaining_platforms = list(platforms or [])
+        if str(brand_key or "").lower().strip() == "yeu_da_hon_bo" and "instagram" in remaining_platforms:
+            remaining_platforms = [p for p in remaining_platforms if p != "instagram"]
+            try:
+                from chrome_mac_poster import post_instagram_chrome
+                expected_ig_user = (b_info.get("instagram", {}) or {}).get("username") or "yeudahonbo"
+                progress_callback(15, "🌐 [Chrome Mac] Kênh Yêu Da Hơn Bồ: đang đăng Instagram trực tiếp trên Chrome máy Mac này...")
+                res_cm = post_instagram_chrome(
+                    video_path=video_path,
+                    title=title,
+                    caption=ig_caption_man,
+                    comments=ig_cmts_man,
+                    expected_username=expected_ig_user,
+                    log_cb=lambda msg: task["logs"].append(f"  {msg}"),
+                )
+                if res_cm and res_cm.get("success"):
+                    ig_url = res_cm.get("url") or f"https://www.instagram.com/{expected_ig_user}/"
+                    local_ig_results["Instagram"] = f"Đã đăng qua Chrome máy Mac ({ig_url})"
+                    local_ig_succ.append("instagram")
+                    task["logs"].append(f"  ✅ Instagram Reels (Chrome máy Mac) thành công: {ig_url}")
+                else:
+                    err_m = (res_cm or {}).get("error") or "Lỗi đăng Instagram trên Chrome máy Mac"
+                    local_ig_results["Instagram"] = f"Thất bại (Chrome máy Mac): {err_m}"
+                    local_ig_fail.append("instagram")
+                    task["logs"].append(f"  ❌ Instagram Reels (Chrome máy Mac) thất bại: {err_m}")
+            except Exception as _ecm_man:
+                local_ig_results["Instagram"] = f"Lỗi Chrome máy Mac: {_ecm_man}"
+                local_ig_fail.append("instagram")
+                task["logs"].append(f"  ❌ Ngoại lệ Instagram Chrome máy Mac: {_ecm_man}")
+
+        if not remaining_platforms:
+            task["results"] = local_ig_results
+            task["successful_platforms"] = local_ig_succ
+            task["failed_platforms"] = local_ig_fail
+            task["progress"] = 100
+            if local_ig_fail:
+                task["status"] = "FAILED"
+                task["progress_detail"] = local_ig_results.get("Instagram") or "Lỗi Instagram trên Chrome máy Mac"
+            else:
+                task["status"] = "COMPLETED"
+                task["progress_detail"] = "Đã đăng Instagram hoàn tất trên Chrome máy Mac!"
+        elif adspower_target == "windows" and sys.platform != "win32":
             from remote_bridge import execute_adspower_platforms_on_windows
             win_res = execute_adspower_platforms_on_windows(
                 task_id=task_id,
@@ -40449,30 +40812,43 @@ def run_manual_adspower_task(task_id, params):
                 adspower_id=profile_id or "",
                 mac_video_path=video_path,
                 title=title,
-                caption=ig_caption_man if platforms == ["instagram"] else caption,
-                win_platforms=platforms,
+                caption=ig_caption_man if remaining_platforms == ["instagram"] else caption,
+                win_platforms=remaining_platforms,
                 comments_map=manual_comments_map,
                 expected_usernames={
                     "instagram": b_info.get("instagram", {}).get("username"),
                     "threads": b_info.get("threads", {}).get("username"),
                 },
-                youtube_tags=[],
+                youtube_tags=manual_combined_tags,
                 privacy=privacy,
                 is_manual=True,
                 tiktok_as_draft=False,
                 schedule_time=None,
-                caption_map={"instagram": ig_caption_man} if "instagram" in (platforms or []) else {},
+                caption_map=manual_caption_map,
+                title_map=manual_title_map,
             )
-            task["results"] = win_res.get("results") or {}
-            task["successful_platforms"] = win_res.get("successful_platforms") or []
-            task["failed_platforms"] = win_res.get("failed_platforms") or []
-            task["progress"] = 100
-            if task["failed_platforms"]:
-                task["status"] = "FAILED"
-                task["progress_detail"] = f"Lỗi trên Windows AdsPower: {', '.join(task['failed_platforms'])}"
+            merged_res = dict(local_ig_results)
+            merged_res.update(win_res.get("results") or {})
+            task["results"] = merged_res
+            task["successful_platforms"] = list(dict.fromkeys(local_ig_succ + (win_res.get("successful_platforms") or [])))
+            task["failed_platforms"] = list(dict.fromkeys(local_ig_fail + (win_res.get("failed_platforms") or [])))
+            if task_id in cancelled_tasks or task.get("status") == "CANCELLED" or win_res.get("cancelled"):
+                _all_mp = list(dict.fromkeys(task.get("platforms") or platforms or []))
+                _unfin_mp = [p for p in _all_mp if p not in task["successful_platforms"]]
+                task["failed_platforms"] = _unfin_mp
+                task["status"] = "CANCELLED"
+                task["progress_detail"] = (
+                    f"Đã hủy giữa chừng — Xong {len(task['successful_platforms'])}/{len(_all_mp)}, còn {len(_unfin_mp)} nền tảng chưa đăng ({', '.join(_unfin_mp)})"
+                    if _unfin_mp else "Đã hủy bởi người dùng"
+                )
             else:
-                task["status"] = "COMPLETED"
-                task["progress_detail"] = "Đã đăng hoàn tất trên AdsPower Windows!"
+                task["progress"] = 100
+                if task["failed_platforms"]:
+                    task["status"] = "FAILED"
+                    task["progress_detail"] = f"Lỗi: {', '.join(task['failed_platforms'])}"
+                else:
+                    task["status"] = "COMPLETED"
+                    task["progress_detail"] = "Đã đăng hoàn tất!"
         else:
             from adspower_manual_poster import AdsPowerManualPoster
             poster = AdsPowerManualPoster()
@@ -40481,26 +40857,43 @@ def run_manual_adspower_task(task_id, params):
                 video_path=video_path,
                 title=title,
                 caption=caption,
-                platforms=platforms,
-                comments_map=comments_map,
+                platforms=remaining_platforms,
+                comments_map=manual_comments_map,
                 privacy=privacy,
                 expected_username=b_info.get("instagram", {}).get("username"),
-                progress_cb=progress_callback
+                progress_cb=progress_callback,
+                tags=manual_combined_tags,
+                title_map=manual_title_map,
+                caption_map=manual_caption_map,
             )
             task["progress"] = 100
-            if isinstance(res_manual, dict) and not res_manual.get("success", True):
+            if task_id in cancelled_tasks or task.get("status") == "CANCELLED":
+                _all_mp2 = list(dict.fromkeys(task.get("platforms") or platforms or []))
+                _succ_mp2 = list(dict.fromkeys(local_ig_succ + (res_manual.get("platforms") or [] if isinstance(res_manual, dict) else [])))
+                _unfin_mp2 = [p for p in _all_mp2 if p not in _succ_mp2]
+                task["successful_platforms"] = _succ_mp2
+                task["failed_platforms"] = _unfin_mp2
+                task["status"] = "CANCELLED"
+                task["progress_detail"] = (
+                    f"Đã hủy giữa chừng — Xong {len(_succ_mp2)}/{len(_all_mp2)}, còn {len(_unfin_mp2)} nền tảng chưa đăng ({', '.join(_unfin_mp2)})"
+                    if _unfin_mp2 else "Đã hủy bởi người dùng"
+                )
+            elif isinstance(res_manual, dict) and not res_manual.get("success", True):
                 task["status"] = "FAILED"
-                task["successful_platforms"] = res_manual.get("platforms") or []
-                task["failed_platforms"] = list((res_manual.get("failed_errors") or {}).keys())
+                task["successful_platforms"] = local_ig_succ + (res_manual.get("platforms") or [])
+                task["failed_platforms"] = local_ig_fail + list((res_manual.get("failed_errors") or {}).keys())
                 task["progress_detail"] = res_manual.get("message") or "Có lỗi khi đăng qua AdsPower"
+                if local_ig_results:
+                    task["results"] = dict(local_ig_results)
             else:
-                task["status"] = "COMPLETED"
-                task["successful_platforms"] = list(platforms)
-                task["failed_platforms"] = []
-                task["progress_detail"] = "Đã đăng hoàn tất và bình luận link affiliate!"
+                task["status"] = "FAILED" if local_ig_fail else "COMPLETED"
+                task["successful_platforms"] = local_ig_succ + list(remaining_platforms)
+                task["failed_platforms"] = local_ig_fail
+                task["progress_detail"] = "Đã đăng hoàn tất và bình luận link affiliate!" if not local_ig_fail else (local_ig_results.get("Instagram") or "Lỗi Instagram trên Chrome máy Mac")
                 task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] 🎉 Hoàn tất đăng qua AdsPower và comment affiliate!")
                 task["results"] = {
                     "YouTube": "Đã xuất bản (Không công khai / Unlisted)",
+                    **local_ig_results,
                     "Facebook": "Đã xuất bản Facebook Reels",
                     "Instagram": "Đã xuất bản Instagram Reels",
                     "Threads": "Đã xuất bản Threads"
@@ -40537,7 +40930,8 @@ def run_manual_adspower_task(task_id, params):
 
 
 
-            new_vpath = move_posted_video_folder_to_published(video_path, lambda m: task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] {m}")) if task.get("status") == "COMPLETED" else None
+            _should_move_m = bool(video_path)
+            new_vpath = move_posted_video_folder_to_published(video_path, lambda m: task["logs"].append(f"[{datetime.now().strftime('%H:%M:%S')}] {m}")) if _should_move_m else None
 
 
 
@@ -43954,21 +44348,7 @@ def start_manual_adspower_upload():
 
 
             "comments_map": comments_map,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            "youtube_tags": data.get("youtube_tags") or [],
             "platforms": platforms
 
 
@@ -46943,6 +47323,10 @@ def cancel_task(task_id):
 
 
     cancelled_tasks.add(task_id)
+    try:
+        SHOPEE_IOS_CANCELLED.add(task_id)
+    except Exception:
+        pass
 
 
 
@@ -47023,12 +47407,20 @@ def cancel_task(task_id):
 
 
     task["status"] = "CANCELLED"
-    task["progress_detail"] = "Đã hủy bởi người dùng"
-    task["logs"].append("🛑 Người dùng đã nhấn HỦY ĐĂNG tác vụ này!")
-    _all_p_cancel = task.get("platforms") or (task.get("params") or {}).get("platforms") or []
-    _succ_cancel = _infer_successful_platforms_from_task(task)
-    if _succ_cancel:
-        task["successful_platforms"] = [p for p in _all_p_cancel if p in _succ_cancel] or sorted(_succ_cancel)
+    _all_p_cancel = list(dict.fromkeys(task.get("platforms") or (task.get("params") or {}).get("platforms") or []))
+    _succ_cancel = set(_infer_successful_platforms_from_task(task)) | set(task.get("successful_platforms") or [])
+    _succ_ordered = [p for p in _all_p_cancel if p in _succ_cancel] or sorted(_succ_cancel)
+    _unfinished_cancel = [p for p in _all_p_cancel if p not in _succ_cancel]
+    task["successful_platforms"] = _succ_ordered
+    task["failed_platforms"] = _unfinished_cancel
+    if _unfinished_cancel:
+        task["progress_detail"] = f"Đã hủy giữa chừng — Xong {len(_succ_ordered)}/{len(_all_p_cancel)}, còn {len(_unfinished_cancel)} nền tảng chưa đăng ({', '.join(_unfinished_cancel)})"
+    else:
+        task["progress_detail"] = "Đã hủy bởi người dùng"
+    task["logs"].append(
+        f"🛑 Người dùng đã nhấn HỦY ĐĂNG! (Đã xong: {', '.join(_succ_ordered) if _succ_ordered else 'chưa có'} | "
+        f"Chưa đăng/cần đăng lại: {', '.join(_unfinished_cancel) if _unfinished_cancel else 'không'})"
+    )
 
 
 
@@ -47040,7 +47432,7 @@ def cancel_task(task_id):
 
         try:
 
-            restored = move_video_folder_back_to_unregistered(vpath, log_cb=lambda m: task["logs"].append(m))
+            restored = move_posted_video_folder_to_published(vpath, log_cb=lambda m: task["logs"].append(m))
 
             if restored and restored != vpath:
 
@@ -47050,7 +47442,7 @@ def cancel_task(task_id):
 
                     task["params"]["video_path"] = restored
 
-                task["logs"].append("🔄 ĐÃ HOÀN TÁC: Thư mục video đã được đưa về lại 'video chưa đăng' thành công!")
+                task["logs"].append("📦 ĐÃ CHUYỂN: Thư mục video đã được chuyển sang 'video đã đăng' (bấm Đăng lại để lấy đúng từ folder đã đăng)!")
 
         except Exception as e_move:
 
@@ -47454,115 +47846,162 @@ def cancel_task(task_id):
 
 
 
-@app.route("/api/cancel_all_tasks", methods=["POST"])
+_FULL_AUTO_ABORT_GENERATION = 0
+_GEMINI_429_STOP_TS = 0.0
+_GEMINI_429_LAST_NOTI_TS = 0.0
+_GEMINI_429_LOCK = threading.Lock()
 
 
+def send_mac_desktop_notification(title: str, body: str, sound: str = "Basso"):
+    """Gửi thông báo macOS native kèm âm thanh cảnh báo và lưu lịch sử noti."""
+    try:
+        from notification_history import record_notification
+        record_notification(title=title, body=body, source="system", sound=sound)
+    except Exception:
+        pass
+    try:
+        if sys.platform != "darwin":
+            return
+        as_code = 'on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv) sound name (item 3 of argv)\nend run'
+        subprocess.Popen(
+            ["osascript", "-e", as_code, str(body or "")[:240], str(title or "")[:120], str(sound or "Basso")],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
 
-def cancel_all_tasks():
+
+def _forward_cancel_to_windows_worker(task_ids: list):
+    """Chuyển tiếp lệnh hủy task sang Windows AdsPower Worker để dừng ngay các tác vụ bên Windows."""
+    if not task_ids:
+        return
+    try:
+        from remote_bridge import _load_saved_windows_endpoint
+        win_ip, win_port = _load_saved_windows_endpoint()
+        if not win_ip:
+            return
+        base_url = f"http://{win_ip}:{win_port}"
+
+        def _bg_cancel_win():
+            import requests as _rq
+            for tid in list(task_ids):
+                try:
+                    _rq.post(f"{base_url}/api/worker_cancel_task/{tid}", timeout=2.5)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_bg_cancel_win, daemon=True).start()
+    except Exception:
+        pass
 
 
-
-    """Hủy toàn bộ tác vụ đang chạy hoặc đang chờ, hoàn tác video về lại 'video chưa đăng'"""
-
-
+def _cancel_all_active_tasks_internal(reason: str = "Đã hủy hàng loạt bởi người dùng", bump_abort_gen: bool = True) -> int:
+    """Hủy ngay lập tức toàn bộ task đang chạy/chờ trên Mac + Windows Worker và dừng các luồng Gemini AI đang chạy."""
+    global _FULL_AUTO_ABORT_GENERATION
+    if bump_abort_gen:
+        with _GEMINI_429_LOCK:
+            _FULL_AUTO_ABORT_GENERATION += 1
 
     cancelled_count = 0
-
-
-
+    win_tids_to_cancel = []
     for tid, t in list(tasks.items()):
-
-
-
         if t.get("status") in ["RUNNING", "PENDING", "INITIALIZING"]:
-
-
-
             cancelled_tasks.add(tid)
-
-
-
             t["status"] = "CANCELLED"
-
-
-
-            t["progress_detail"] = "Đã hủy hàng loạt bởi người dùng"
-
-
-
-            t["logs"].append("🛑 Tác vụ đã được hủy qua lệnh HỦY TẤT CẢ!")
-
-
-
+            t["progress_detail"] = reason
+            t["logs"].append(f"🛑 {reason}")
+            target_h = str((t.get("params") or {}).get("adspower_target") or "").lower().strip()
+            if target_h == "windows" or t.get("remote_worker_task_id"):
+                win_tids_to_cancel.append(t.get("remote_worker_task_id") or tid)
             vpath = t.get("video_path") or (t.get("params") or {}).get("video_path")
-
-
-
             if vpath:
-
-
-
                 try:
-
-
-
-                    restored = move_video_folder_back_to_unregistered(vpath, log_cb=lambda m: t["logs"].append(m))
-
-
-
+                    restored = move_posted_video_folder_to_published(vpath, log_cb=lambda m: t["logs"].append(m))
                     if restored and restored != vpath:
-
-
-
                         t["video_path"] = restored
-
-
-
                         if t.get("params"):
-
-
-
                             t["params"]["video_path"] = restored
-
-
-
-                        t["logs"].append("🔄 ĐÃ HOÀN TÁC: Thư mục video đã được đưa về lại 'video chưa đăng'!")
-
-
-
+                        t["logs"].append("📦 ĐÃ CHUYỂN: Thư mục video đã được chuyển sang 'video đã đăng'!")
                 except Exception as e:
-
-
-
                     print(f"Lỗi hoàn tác video khi hủy tất cả: {e}")
-
-
-
             cancelled_count += 1
 
-
-
-            
-
-
+    if win_tids_to_cancel:
+        _forward_cancel_to_windows_worker(win_tids_to_cancel)
 
     try:
-
-
-
         with _brand_files_cache_lock:
-
-
-
             _brand_files_cache.clear()
-
-
-
     except Exception:
-
-
-
         pass
+    return cancelled_count
+
+
+def _trigger_gemini_429_global_stop(brand_name: str, raw_err_s: str = ""):
+    """Khi BẤT KỲ kênh nào dính 429 RESOURCE_EXHAUSTED -> lập tức dừng toàn bộ tiến trình và gửi noti về máy."""
+    global _FULL_AUTO_ABORT_GENERATION, _GEMINI_429_STOP_TS, _GEMINI_429_LAST_NOTI_TS
+    should_notify = False
+    now_t = time.time()
+    with _GEMINI_429_LOCK:
+        _FULL_AUTO_ABORT_GENERATION += 1
+        _GEMINI_429_STOP_TS = now_t
+        if (now_t - _GEMINI_429_LAST_NOTI_TS) > 15.0:
+            _GEMINI_429_LAST_NOTI_TS = now_t
+            should_notify = True
+
+    _cancel_all_active_tasks_internal(
+        reason=f"Dừng toàn bộ do hết quota Gemini (429) tại kênh {brand_name}",
+        bump_abort_gen=False,
+    )
+
+    if should_notify:
+        print(f"🛑 [GEMINI 429 GLOBAL STOP] Kênh '{brand_name}' hết quota (429 RESOURCE_EXHAUSTED)! Đã dừng toàn bộ tiến trình & gửi thông báo về máy!", flush=True)
+        send_mac_desktop_notification(
+            title="🛑 HẾT QUOTA GEMINI API (429)!",
+            body=f"Kênh {brand_name} gặp lỗi 429 RESOURCE_EXHAUSTED. Đã dừng toàn bộ tiến trình — vui lòng lấy Gemini API Key mới!",
+            sound="Basso",
+        )
+
+
+@app.route("/api/full_auto/cancel", methods=["POST"])
+def api_full_auto_cancel():
+    """Hủy ngay lập tức toàn bộ tiến trình Tự Động Hóa 100% (A -> Z), dừng cả Gemini AI và tác vụ đăng video trên Mac & Windows."""
+    data = request.json or {}
+    reason = str(data.get("reason") or "Người dùng đã bấm HỦY tiến trình Tự Động Hóa 100%!").strip()
+    cnt = _cancel_all_active_tasks_internal(reason=reason, bump_abort_gen=True)
+    return jsonify({
+        "success": True,
+        "cancelled_count": cnt,
+        "abort_generation": _FULL_AUTO_ABORT_GENERATION,
+        "message": f"Đã dừng toàn bộ tiến trình tự động hóa và hủy {cnt} tác vụ đang chạy!"
+    })
+
+
+@app.route("/api/gemini_quota_status", methods=["GET"])
+def api_gemini_quota_status():
+    """Trả về trạng thái hạn mức Gemini API key trong ngày hiện tại."""
+    try:
+        from gemini_quota_monitor import get_gemini_quota_summary
+        api_key = get_gemini_api_key()
+        return jsonify({"success": True, "quota": get_gemini_quota_summary(api_key)})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/full_auto/reset_abort", methods=["POST"])
+def api_full_auto_reset_abort():
+    """Reset trạng thái chặn 429 khi người dùng chủ động bắt đầu phiên Tự Động Hóa mới."""
+    global _GEMINI_429_STOP_TS
+    with _GEMINI_429_LOCK:
+        _GEMINI_429_STOP_TS = 0.0
+    return jsonify({"success": True, "abort_generation": _FULL_AUTO_ABORT_GENERATION})
+
+
+@app.route("/api/cancel_all_tasks", methods=["POST"])
+def cancel_all_tasks():
+    """Hủy toàn bộ tác vụ đang chạy hoặc đang chờ, hoàn tác video về lại 'video chưa đăng'"""
+    cancelled_count = _cancel_all_active_tasks_internal(reason="Đã hủy hàng loạt bởi người dùng", bump_abort_gen=True)
 
 
 
@@ -48382,6 +48821,52 @@ def retry_failed_tasks():
 
 
             retry_params = dict(params)
+            # Tự động cập nhật đường dẫn video & CSV nếu thư mục video đã được chuyển từ 'video chưa đăng' -> 'video đã đăng'
+            _rvp = retry_params.get("video_path") or ""
+            if _rvp and not os.path.exists(_rvp):
+                import unicodedata as _ud_r
+                _norm_rvp = _ud_r.normalize("NFC", _rvp)
+                _found_rvp = None
+                for _os_s, _ns_s in (
+                    ("video chưa đăng", "video đã đăng"),
+                    ("Video chưa đăng", "video đã đăng"),
+                    ("Video chưa đăng", "Video đã đăng"),
+                    ("video chưa đăng", "Video đã đăng"),
+                    ("video dài chưa đăng", "video dài đã đăng"),
+                    ("Video dài chưa đăng", "video dài đã đăng"),
+                    ("Video dài chưa đăng", "Video dài đã đăng"),
+                ):
+                    if _os_s in _norm_rvp:
+                        _cand_rvp = _norm_rvp.replace(_os_s, _ns_s, 1)
+                        if os.path.exists(_cand_rvp):
+                            _found_rvp = _cand_rvp
+                            break
+                if not _found_rvp:
+                    _tf_r = _ud_r.normalize("NFC", os.path.basename(_rvp)).lower()
+                    _tp_r = _ud_r.normalize("NFC", os.path.basename(os.path.dirname(_rvp))).lower()
+                    _parts_r = _norm_rvp.split(os.sep)
+                    _vh_i = next((i for i, p in enumerate(_parts_r) if _ud_r.normalize("NFC", p).lower() in ("video_việt_hóa", "video việt hóa")), -1)
+                    if _vh_i >= 0:
+                        _vh_dir = os.sep.join(_parts_r[:_vh_i + 1])
+                        if os.path.isdir(_vh_dir):
+                            for _rd, _, _rfs in os.walk(_vh_dir):
+                                for _rf in _rfs:
+                                    if _ud_r.normalize("NFC", _rf).lower() == _tf_r and _ud_r.normalize("NFC", os.path.basename(_rd)).lower() == _tp_r:
+                                        _found_rvp = os.path.join(_rd, _rf)
+                                        break
+                                if _found_rvp:
+                                    break
+                if _found_rvp and os.path.exists(_found_rvp):
+                    retry_params["video_path"] = _found_rvp
+                    _new_vdir = os.path.dirname(_found_rvp)
+                    _csvs = [f for f in os.listdir(_new_vdir) if f.lower().endswith(".csv")]
+                    if _csvs:
+                        retry_params["excel_path"] = os.path.join(_new_vdir, _csvs[0])
+                    _old_th = retry_params.get("thumbnail_path") or ""
+                    if _old_th and not os.path.exists(_old_th):
+                        _cand_th = os.path.join(_new_vdir, os.path.basename(_old_th))
+                        if os.path.exists(_cand_th):
+                            retry_params["thumbnail_path"] = _cand_th
 
 
 
@@ -48426,7 +48911,12 @@ def retry_failed_tasks():
             _retry_modes = get_effective_upload_modes_for_brand(_retry_bk, retry_params.get("upload_modes"))
             retry_params["upload_modes"] = _retry_modes
             retry_params["threads_upload_mode"] = _retry_modes.get("threads") or data.get("threads_upload_mode") or "adspower"
-            _mode_tags = [f"{_p.upper()} ➔ {(_retry_modes.get(_p) or ('adspower' if _p in ('threads', 'tiktok') else 'api')).upper()}" for _p in failed_platforms]
+            _mode_tags = [
+                "SHOPEE_VIDEO ➔ IPHONE (AIRDROP)" if _p == "shopee_video"
+                else ("PINTEREST ➔ ADSPOWER" if _p == "pinterest"
+                else f"{_p.upper()} ➔ {(_retry_modes.get(_p) or ('adspower' if _p in ('threads', 'tiktok', 'pinterest') else 'api')).upper()}")
+                for _p in failed_platforms
+            ]
             try:
                 from remote_bridge import WINDOWS_IP as _WIN_IP_CUR
             except Exception:
@@ -54894,6 +55384,54 @@ def get_threads_unreplied_comments():
         ))
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
+
+_STORIES_LAST_SYNC_TS = {}
+
+
+@app.route("/api/analytics/stories", methods=["GET"])
+def get_analytics_stories():
+    """Liệt kê tất cả Story Facebook & Instagram đã đăng (phân trang 20/trang, mới nhất trước)."""
+    try:
+        import workflow_db
+        from fetch_analytics import sync_stories_to_db
+
+        brand = (request.args.get("brand") or "").strip()
+        platform = (request.args.get("platform") or "").strip().lower()
+        page = request.args.get("page", 1, type=int) or 1
+        page_size = request.args.get("page_size", 20, type=int) or 20
+        force_refresh = str(request.args.get("refresh", "")).lower() in ("1", "true", "yes")
+
+        # Chuẩn hóa platform filter: chỉ sync Meta cho '', 'all', 'facebook', 'instagram'
+        sync_scope = (brand if brand.lower() not in ("all", "tất cả") else "", platform if platform in ("facebook", "instagram") else "")
+        now_ts = time.time()
+        last_ts = _STORIES_LAST_SYNC_TS.get(sync_scope, 0)
+        global_last_ts = _STORIES_LAST_SYNC_TS.get(("", ""), 0)
+
+        need_sync = force_refresh
+        if not need_sync and platform in ("", "all", "tất cả", "facebook", "instagram"):
+            # Nếu chưa sync lần nào (hoặc quá 5 phút)
+            q_preview = workflow_db.query_published_stories(brand_key=brand, platform=platform, page=1, page_size=1)
+            if (q_preview["total"] == 0 and (now_ts - max(last_ts, global_last_ts)) > 60) or ((now_ts - max(last_ts, global_last_ts)) > 300):
+                need_sync = True
+
+        sync_info = None
+        if need_sync and platform in ("", "all", "tất cả", "facebook", "instagram"):
+            brands = load_brands()
+            sync_info = sync_stories_to_db(brands, brand_key=brand, platform=platform)
+            _STORIES_LAST_SYNC_TS[sync_scope] = time.time()
+
+        result = workflow_db.query_published_stories(
+            brand_key=brand,
+            platform=platform,
+            page=page,
+            page_size=page_size,
+        )
+        result["success"] = True
+        result["sync_info"] = sync_info
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
 
 @app.route("/api/analytics/refresh-cache", methods=["POST"])
 
@@ -62226,8 +62764,7 @@ def get_brand_files():
 
 
 
-                if d.lower() not in ["node_modules", ".git", ".venv", "__pycache__"] 
-                and "douyin" not in d.lower()
+                if d.lower() not in ["node_modules", ".git", ".venv", "__pycache__", "video_douyin", "video douyin", "douyin"]
                 and not (skip_early_batches and re.search(r'(?:đợt|dot)[\s_-]*0*([123])(?!\d)', d, re.IGNORECASE))
 
 
@@ -63393,6 +63930,8 @@ def get_brand_files():
 
 
                             vf["ai_matched_affiliate"] = m_data.get("matched_affiliate_products", [])
+                            if m_data.get("thumbnail_design"):
+                                vf["ai_thumbnail_design"] = m_data.get("thumbnail_design")
 
 
 
@@ -63487,7 +64026,7 @@ def get_brand_files():
             except Exception:
                 pass
 
-            plat_order = ["youtube", "facebook", "threads", "instagram", "tiktok", "zalo"]
+            plat_order = ["youtube", "facebook", "threads", "instagram", "tiktok", "zalo", "pinterest"]
             for vf in video_files:
                 cand_keys = []
                 if vf.get("name"):
@@ -67028,145 +67567,26 @@ def get_brand_files():
 
 
     elif unposted_videos:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        epath_cand = (excel_files[0]["full_path"] if excel_files else "")
-
-
-
-
-
-
-
+        # KHÔNG lấy bừa excel_files[0] từ video khác để tránh nhiễm link sản phẩm cũ sang video mới!
+        _v0_path = unposted_videos[0].get("full_path", "")
+        _v0_dir = os.path.dirname(_v0_path) if _v0_path else ""
+        _v0_excel = ""
+        _v0_excel_name = ""
+        if _v0_dir and os.path.isdir(_v0_dir):
+            for _ef in excel_files:
+                _ef_p = _ef.get("full_path", "")
+                if _ef_p and os.path.dirname(_ef_p) == _v0_dir:
+                    _v0_excel = _ef_p
+                    _v0_excel_name = _ef.get("display_name", "")
+                    break
         latest_pair = {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "video_path": unposted_videos[0]["full_path"],
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            "video_path": _v0_path,
             "video_name": unposted_videos[0]["display_name"],
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "excel_path": epath_cand,
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "excel_name": (excel_files[0]["display_name"] if excel_files else ""),
-
-
-
+            "excel_path": _v0_excel,
+            "excel_name": _v0_excel_name,
             "thumb_path": unposted_videos[0].get("thumb_path", ""),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "pair_type": "latest_files",
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            "origin_links": extract_origin_links_from_file_or_dir(epath_cand) if epath_cand else []
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            "pair_type": "matched_pair" if _v0_excel else "video_only",
+            "origin_links": extract_origin_links_from_file_or_dir(_v0_excel)[:3] if _v0_excel else []
         }
 
 
@@ -68056,11 +68476,24 @@ def analyze_video():
     - Khớp chính xác sản phẩm tương đồng/cùng bản chất, loại trừ hoàn toàn việc ghép nhầm chủng loại.
     """
     data = request.json or {}
+    my_abort_gen = _FULL_AUTO_ABORT_GENERATION
+    if (time.time() - _GEMINI_429_STOP_TS) < 20.0:
+        return jsonify({
+            "success": False,
+            "quota_exhausted": True,
+            "aborted": True,
+            "error_code": "GEMINI_429_RESOURCE_EXHAUSTED",
+            "message": "🛑 Hệ thống vừa dừng toàn bộ do hết quota Gemini (429 RESOURCE_EXHAUSTED). Vui lòng lấy Gemini API Key mới rồi chạy lại!"
+        }), 429
     video_goc_path = (data.get("video_goc_path") or "").strip()
-    video_path = (data.get("video_path") or "").strip()
+    edited_video_path = (data.get("video_path") or "").strip()
     # Ưu tiên sử dụng video Douyin gốc để Gemini phân tích hình ảnh và chữ tiếng Trung
-    if video_goc_path and os.path.exists(video_goc_path):
-        video_path = video_goc_path
+    video_path = video_goc_path if (video_goc_path and os.path.exists(video_goc_path)) else edited_video_path
+    target_save_dir = (
+        os.path.dirname(edited_video_path)
+        if (edited_video_path and os.path.exists(edited_video_path))
+        else (os.path.dirname(video_path) if video_path else "")
+    )
     excel_path = (data.get("excel_path") or "").strip()  # Nhận thêm excel_path / URL list
     brand_key = (data.get("brand_key") or "").strip()
     brand_name = ""
@@ -68090,8 +68523,15 @@ def analyze_video():
         from google import genai
         from google.genai import types
 
-        # Tìm API key từ biến môi trường hoặc file .env
-        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+        # Ưu tiên lấy API key sẵn sàng từ kho luân phiên (tự đổi key khi hết hạn mức / hồi quota)
+        api_key = ""
+        try:
+            from gemini_quota_monitor import get_active_gemini_key
+            api_key = get_active_gemini_key("gemini-flash-lite-latest")
+        except Exception:
+            api_key = ""
+        if not api_key:
+            api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
         if not api_key:
             env_path = os.path.join(BASE_DIR, ".env")
             if os.path.exists(env_path):
@@ -68156,31 +68596,33 @@ def analyze_video():
             guessed_type = "video/mp4"
 
         print(f"📤 Đang upload video [{os.path.basename(video_path)}] lên Gemini (Đường dẫn: {video_path}, Nguồn: {'VIDEO DOUYIN GỐC' if video_path == video_goc_path else 'VIDEO EDIT'})...")
-        try:
-            video_file = client.files.upload(
-                file=upload_target,
-                config=types.UploadFileConfig(
-                    mime_type=guessed_type,
-                    display_name=f"review_video_{int(_time.time())}"
-                )
+        video_file = client.files.upload(
+            file=upload_target,
+            config=types.UploadFileConfig(
+                mime_type=guessed_type,
+                display_name=f"review_video_{int(_time.time())}"
             )
-        finally:
-            # Dọn dẹp file tạm trên máy tính ngay sau khi hoàn tất upload
-            if temp_target_path and os.path.exists(temp_target_path):
-                try:
-                    os.remove(temp_target_path)
-                except Exception:
-                    pass
+        )
 
         # Chờ video xử lý xong — timeout 90s
         _poll_start = _time.time()
         while video_file.state.name == "PROCESSING":
             if _time.time() - _poll_start > 90:
+                if temp_target_path and os.path.exists(temp_target_path):
+                    try:
+                        os.remove(temp_target_path)
+                    except Exception:
+                        pass
                 return jsonify({"success": False, "message": "Gemini xử lý video quá lâu (>90s). Thử lại."}), 500
             _time.sleep(3)
             video_file = client.files.get(name=video_file.name)
 
         if video_file.state.name == "FAILED":
+            if temp_target_path and os.path.exists(temp_target_path):
+                try:
+                    os.remove(temp_target_path)
+                except Exception:
+                    pass
             return jsonify({"success": False, "message": "Gemini không thể xử lý video này"}), 500
 
         # LẤY TOÀN BỘ KHO LINK / SẢN PHẨM ĐÃ ĐĂNG CỦA KÊNH ĐỂ GIAO NHIỆM VỤ CHO GEMINI ĐỐI CHIẾU
@@ -68235,6 +68677,13 @@ def analyze_video():
                 + "\n".join(lines_hint)
             )
 
+        try:
+            from post1.thumbnail_generator import build_thumbnail_prompt_section, generate_and_save_thumbnail
+        except ImportError:
+            from thumbnail_generator import build_thumbnail_prompt_section, generate_and_save_thumbnail
+
+        thumb_skill_prompt = build_thumbnail_prompt_section()
+
         prompt = f"""Bạn là Giám đốc Sáng tạo Nội dung và Chuyên gia SEO Affiliate hàng đầu cho các nền tảng video ngắn (YouTube Shorts, Facebook Reels, Instagram Reels, TikTok, Threads).
 Nhiệm vụ: Xem kỹ toàn bộ âm thanh, hình ảnh, văn bản (on-screen text), ngữ cảnh và sản phẩm xuất hiện trong video này.
 Mục tiêu:
@@ -68246,6 +68695,8 @@ Mục tiêu:
 QUY TẮC NHẬN DIỆN VÀ ĐỐI CHIẾU SẢN PHẨM (detected_products) - CỰC KỲ QUAN TRỌNG:
 - Hãy quan sát kỹ toàn bộ video: Đây là video Douyin gốc nên trên bao bì sản phẩm và trên màn hình có chữ tiếng Trung (on-screen text/phụ đề) cùng tên thương hiệu/nhãn hàng cụ thể (ví dụ: SK-II Nước Thần Essence, Bioderma, La Roche-Posay, Derma Forte, Estee Lauder...).
 - BẮT BUỘC ĐỌC CHÍNH XÁC tên thương hiệu, nhãn hàng, thành phần hoặc công dụng cốt lõi của sản phẩm xuất hiện trong video, không được đoán chung chung hoặc đoán bừa sang chủng loại khác!
+- BẮT BUỘC VIẾT TÊN SẢN PHẨM TRONG `detected_products[].name` BẰNG TIẾNG VIỆT CÓ DẤU RÕ RÀNG ĐỂ TÌM KIẾM TRÊN SHOPEE VIỆT NAM (giữ nguyên tên thương hiệu quốc tế như DJI Neo, FILA, Bambu Lab, Vaseline, Paula's Choice, JBL...; TUYỆT ĐỐI KHÔNG trả về chữ tiếng Trung như '安修泽油橄榄祛痘精华' — phải dịch rõ sang tiếng Việt như 'Tinh chất dầu ô liu giảm mụn' hoặc 'Mặt nạ giấy dưỡng ẩm phục hồi'!).
+- Không dùng dấu '/' nối nhiều tên trong 1 phần tử `name`, mỗi sản phẩm chỉ ghi 1 tên tìm kiếm ngắn gọn chuẩn Shopee (3-6 từ).
 - Sau khi xác định chính xác sản phẩm trong video, TIÊU ĐỀ (Title) và MÔ TẢ (Description) của cả 3 phương án A/B BẮT BUỘC phải tập trung ĐÚNG vào sản phẩm thực tế đó (tên sản phẩm, công dụng, giải pháp), TUYỆT ĐỐI KHÔNG viết nội dung lan man hay sai lệch về sản phẩm khác!
 - Với MỖI sản phẩm phát hiện được trong video, BẠN HÃY ĐỐI SOÁT NGAY với "DANH SÁCH TOÀN BỘ KHO SẢN PHẨM & LINK ĐÃ TỪNG ĐĂNG CỦA KÊNH" ở trên:
   * NẾU TÌM THẤY SẢN PHẨM TRÙNG KHỚP HOẶC GẦN GIỐNG NHẤT (cùng chủng loại, cùng tính năng công dụng và bản chất):
@@ -68274,19 +68725,20 @@ QUY TẮC NHẬN DIỆN VÀ ĐỐI CHIẾU SẢN PHẨM (detected_products) - C�
 3 CHIẾN LƯỢC TIÊU ĐỀ & MÔ TẢ (A/B TESTING):
 1. PHƯƠNG ÁN 1 (Option A) - Chiến lược: "HOOK & TÒ MÒ CỰC MẠNH (Tối ưu CTR Bùng Nổ Shorts/Reels)":
    - Tiêu đề: 50 - 75 ký tự, mở đầu bằng các mẫu Hook kích thích tò mò cao.
-   - Mô tả: Nhấn mạnh chi tiết bất ngờ nhất ở 3s đầu + CTA xem link chi tiết ở bình luận.
+   - Mô tả: Nhấn mạnh chi tiết bất ngờ nhất ở 3s đầu (TUYỆT ĐỐI KHÔNG viết câu kêu gọi xem link ở bình luận/comment/bio).
    - Hashtags: 7-8 tag tập trung vào trending, viral, shorts, reels.
 2. PHƯƠNG ÁN 2 (Option B) - Chiến lược: "NỖI ĐAU & LỢI ÍCH (Tối ưu Chuyển Đổi Đơn Hàng / Conversion)":
    - Tiêu đề: 50 - 75 ký tự, nêu bật ngay công dụng giải cứu vấn đề + tên sản phẩm.
-   - Mô tả: 2-4 câu chỉ rõ ưu điểm đáng tiền, lý do nên sở hữu + CTA rõ ràng.
+   - Mô tả: 2-4 câu chỉ rõ ưu điểm đáng tiền, lý do nên sở hữu (KHÔNG ghi câu link ở bình luận/comment).
    - Hashtags: 7-8 tag tập trung vào ngách sản phẩm và hành vi mua sắm.
 3. PHƯƠNG ÁN 3 (Option C) - Chiến lược: "CHUẨN SEO TỪ KHÓA TÌM KIẾM (Tối ưu Lên Top Đề Xuất Lâu Dài)":
    - Tiêu đề: 55 - 80 ký tự, cấu trúc: [Tên Sản Phẩm] - [Tính Năng Nổi Bật] + [Đánh Giá / Hướng Dẫn].
-   - Mô tả: Đoạn văn phong phú từ khóa chính & phụ + CTA chuẩn mực.
+   - Mô tả: Đoạn văn phong phú từ khóa chính & phụ, review chân thực (KHÔNG ghi câu link ở bình luận/comment).
    - Hashtags: 7-8 tag chuẩn SEO (tên SP không dấu, ngành hàng, nền tảng).
 
 Hashtags: Viết liền không dấu (slug), TUYỆT ĐỐI KHÔNG chứa ký tự '#'.
 Toàn bộ bằng tiếng Việt tự nhiên, hấp dẫn, chuẩn văn phong review affiliate hiện đại.
+{thumb_skill_prompt}
 
 Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI KHÔNG bọc markdown ```json, KHÔNG có bất kỳ lời dẫn hay giải thích thừa thãi nào):
 {{
@@ -68314,7 +68766,7 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
       "style": "Hook & Tò Mò (Tối Ưu CTR Shorts/Reels)",
       "badge": "🔥 Hook CTR Cao",
       "title": "Tiêu đề phương án 1 chứa tên SP + hook tò mò + emoji",
-      "description": "Mô tả phương án 1 đánh trúng tâm lý tò mò + CTA link ở bình luận",
+      "description": "Mô tả phương án 1 đánh trúng tâm lý tò mò (KHÔNG ghi câu link ở bình luận/comment)",
       "hashtags": ["tag_san_pham_1", "tag_san_pham_2", "tag_ngach_1", "tag_ngach_2", "shorts", "reels", "trending"]
     }},
     {{
@@ -68322,7 +68774,7 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
       "style": "Nỗi Đau & Lợi Ích (Tối Ưu Chuyển Đổi Đơn Hàng)",
       "badge": "💰 Tăng Chuyển Đổi",
       "title": "Tiêu đề phương án 2 nêu giải pháp + tên SP + lợi ích vượt trội",
-      "description": "Mô tả phương án 2 nêu ưu điểm giải quyết nỗi đau + CTA link ở bình luận",
+      "description": "Mô tả phương án 2 nêu ưu điểm giải quyết nỗi đau (KHÔNG ghi câu link ở bình luận/comment)",
       "hashtags": ["tag_san_pham_1", "tag_san_pham_2", "tag_ngach_1", "tag_ngach_2", "shorts", "reels", "review"]
     }},
     {{
@@ -68330,52 +68782,175 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
       "style": "Chuẩn SEO Search (Tối Ưu Đề Xuất Lâu Dài)",
       "badge": "🔍 Chuẩn SEO Đề Xuất",
       "title": "Tiêu đề phương án 3 chuẩn từ khóa tìm kiếm YouTube/Facebook Search",
-      "description": "Mô tả phương án 3 giàu từ khóa ngữ cảnh + CTA xem link",
+      "description": "Mô tả phương án 3 giàu từ khóa ngữ cảnh (KHÔNG ghi câu link ở bình luận/comment)",
       "hashtags": ["tag_san_pham_1", "tag_san_pham_2", "tag_ngach_1", "tag_ngach_2", "shorts", "reels", "seotop"]
     }}
-  ]
+  ],
+  "thumbnail_design": {{
+    "visual_description": "Hyper-realistic vertical 9:16 commercial advertising illustration showing the idealized benefit scene..., no text, no letters, no watermark",
+    "text_overlay_config": {{
+      "headline": "ĐỪNG MUA VỘI!",
+      "sub_highlight": "TEST THẬT TẠI NHÀ",
+      "position": "upper_30",
+      "font_style": "Condensed Black",
+      "text_color": "#FFE600",
+      "outline_color": "#000000",
+      "badge_text": "REVIEW",
+      "badge_color": "#EF4444",
+      "arrow_enabled": true,
+      "arrow_target_x_pct": 0.48,
+      "arrow_target_y_pct": 0.56
+    }}
+  }}
 }}"""
 
-        # Ưu tiên các model flash ổn định cao, phản hồi siêu tốc, ít bị quá tải 503 và có quota độc lập
+        # Ưu tiên các model flash ổn định cao & khả dụng trên khóa API hiện tại
         video_models_to_try = [
-            "gemini-3.8-flash",      # Model thị giác cao cấp nhất, nhận diện thương hiệu & chữ Douyin cực chuẩn
-            "gemini-3.6-flash",      # Phân tích sâu, hiểu ngữ cảnh video và đối chiếu sản phẩm chính xác
-            "gemini-3.5-flash",      # Bản Flash thông minh cân bằng
-            "gemini-2.5-flash",      # Bản Flash ổn định cao
-            "gemini-3.5-flash-lite", # Dự phòng siêu tốc khi các model lớn quá tải
-            "gemini-flash-lite-latest" # Dự phòng Lite GA
+            "gemini-3-flash-preview",   # Flash thế hệ 3 đa phương thức ổn định
+            "gemini-3.5-flash-lite",    # Siêu tốc
+            "gemini-3.1-flash-lite",    # Dự phòng nhẹ
+            "gemini-flash-lite-latest", # Dự phòng Lite GA
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
         ]
         response = None
         last_api_err = None
-        for v_model in video_models_to_try:
-            for attempt in range(2):
-                try:
-                    print(f"🤖 Đang phân tích video chuẩn SEO bằng {v_model} (lần {attempt + 1})...")
-                    response = client.models.generate_content(
-                        model=v_model,
-                        contents=[video_file, prompt]
+        aborted_midway = False
+        tried_api_keys = set()
+        try:
+            for _key_round in range(4):
+                tried_api_keys.add(api_key)
+                if _key_round > 0:
+                    print(f"🔄 [Gemini Auto-Rotate] Đang upload lại video sang Key dự phòng (vòng {_key_round + 1})...")
+                    client = genai.Client(api_key=api_key)
+                    video_file = client.files.upload(
+                        file=upload_target,
+                        config=types.UploadFileConfig(
+                            mime_type=guessed_type,
+                            display_name=f"review_video_{int(_time.time())}"
+                        )
                     )
-                    if response and (response.text or "").strip():
-                        print(f"✅ Model {v_model} phân tích video thành công!")
+                    _ps2 = _time.time()
+                    while video_file.state.name == "PROCESSING":
+                        if _time.time() - _ps2 > 90 or _FULL_AUTO_ABORT_GENERATION != my_abort_gen:
+                            aborted_midway = True
+                            break
+                        _time.sleep(3)
+                        video_file = client.files.get(name=video_file.name)
+                    if aborted_midway or video_file.state.name == "FAILED":
                         break
-                except Exception as me:
-                    err_s = str(me)
-                    last_api_err = me
-                    print(f"⚠️ {v_model} (lần {attempt + 1}) gặp lỗi: {err_s}")
-                    # Nếu là 503 (quá tải) hoặc 429 (rate limit) thì đợi 2 giây để Google phục hồi
-                    if ("503" in err_s or "UNAVAILABLE" in err_s or "429" in err_s or "RESOURCE_EXHAUSTED" in err_s) and attempt == 0:
-                        _time.sleep(2)
-                    else:
+
+                for v_model in video_models_to_try:
+                    if _FULL_AUTO_ABORT_GENERATION != my_abort_gen or (time.time() - _GEMINI_429_STOP_TS) < 20.0:
+                        aborted_midway = True
                         break
-            if response and (response.text or "").strip():
+                    for attempt in range(2):
+                        if _FULL_AUTO_ABORT_GENERATION != my_abort_gen or (time.time() - _GEMINI_429_STOP_TS) < 20.0:
+                            aborted_midway = True
+                            break
+                        try:
+                            print(f"🤖 Đang phân tích video chuẩn SEO bằng {v_model} (lần {attempt + 1})...")
+                            response = client.models.generate_content(
+                                model=v_model,
+                                contents=[video_file, prompt]
+                            )
+                            if response and (response.text or "").strip():
+                                print(f"✅ Model {v_model} phân tích video thành công!")
+                                try:
+                                    from gemini_quota_monitor import record_gemini_usage
+                                    record_gemini_usage(api_key, v_model, f"Phân tích SEO ({b_name})")
+                                except Exception:
+                                    pass
+                                break
+                        except Exception as me:
+                            err_s = str(me)
+                            last_api_err = me
+                            print(f"⚠️ {v_model} (lần {attempt + 1}) gặp lỗi: {err_s}")
+                            if _FULL_AUTO_ABORT_GENERATION != my_abort_gen:
+                                aborted_midway = True
+                                break
+                            # Nếu hết hạn mức NGÀY (GenerateRequestsPerDay / per day limit exceeded) thì không lãng phí ngủ 2s thử lại cùng model
+                            is_daily_429 = ("GenerateRequestsPerDay" in err_s) or ("per day limit exceeded" in err_s.lower())
+                            if is_daily_429:
+                                break
+                            # Nếu là 503 (quá tải) hoặc 429 ngắn hạn (RPM) thì đợi 2 giây thử lại 1 lần
+                            if ("503" in err_s or "UNAVAILABLE" in err_s or "429" in err_s or "RESOURCE_EXHAUSTED" in err_s) and attempt == 0:
+                                _time.sleep(2)
+                            else:
+                                break
+                    if aborted_midway or (response and (response.text or "").strip()):
+                        break
+
+                if aborted_midway or (response and (response.text or "").strip()):
+                    break
+
+                # Nếu key hiện tại hết hạn mức 429 -> tự xoay sang key dự phòng trong kho và chạy tiếp ngay
+                raw_round_err = str(last_api_err or "")
+                if ("429" in raw_round_err or "RESOURCE_EXHAUSTED" in raw_round_err) and os.path.exists(upload_target):
+                    try:
+                        client.files.delete(name=video_file.name)
+                    except Exception:
+                        pass
+                    rotated_next = None
+                    try:
+                        from gemini_quota_monitor import record_gemini_429
+                        r429 = record_gemini_429(api_key, "gemini-flash-lite-latest", f"Phân tích SEO ({b_name})", raw_round_err, notify=False)
+                        rotated_next = r429.get("rotated_key")
+                    except Exception:
+                        rotated_next = None
+                    if rotated_next and rotated_next not in tried_api_keys:
+                        api_key = rotated_next
+                        continue
                 break
+        finally:
+            if temp_target_path and os.path.exists(temp_target_path):
+                try:
+                    os.remove(temp_target_path)
+                except Exception:
+                    pass
+
+        if aborted_midway:
+            try:
+                client.files.delete(name=video_file.name)
+            except Exception:
+                pass
+            is_q_stop = (time.time() - _GEMINI_429_STOP_TS) < 30.0
+            return jsonify({
+                "success": False,
+                "aborted": True,
+                "quota_exhausted": is_q_stop,
+                "brand_key": brand_key,
+                "brand_name": b_name,
+                "video_path": video_path,
+                "video_name": v_name,
+                "message": (
+                    "🛑 Hệ thống đã dừng toàn bộ do hết quota Gemini (429 RESOURCE_EXHAUSTED). Vui lòng lấy Gemini API Key mới!"
+                    if is_q_stop else
+                    "🛑 Đã dừng phân tích AI ngay lập tức theo lệnh hủy của người dùng."
+                )
+            }), (429 if is_q_stop else 499)
 
         if not response or not (response.text or "").strip():
             raw_err_s = str(last_api_err)
-            if "503" in raw_err_s or "UNAVAILABLE" in raw_err_s:
+            if "429" in raw_err_s or "RESOURCE_EXHAUSTED" in raw_err_s:
+                try:
+                    client.files.delete(name=video_file.name)
+                except Exception:
+                    pass
+                _trigger_gemini_429_global_stop(b_name, raw_err_s)
+                return jsonify({
+                    "success": False,
+                    "quota_exhausted": True,
+                    "error_code": "GEMINI_429_RESOURCE_EXHAUSTED",
+                    "brand_key": brand_key,
+                    "brand_name": b_name,
+                    "video_path": video_path,
+                    "video_name": v_name,
+                    "message": f"🛑 Hết hạn mức TẤT CẢ Gemini API Key trong kho (429 RESOURCE_EXHAUSTED) tại kênh [{b_name}]! Hệ thống đã dừng toàn bộ tiến trình & thông báo về máy — vui lòng thêm Gemini API Key mới hoặc đợi key cũ hồi!"
+                }), 429
+            elif "503" in raw_err_s or "UNAVAILABLE" in raw_err_s:
                 clean_msg = "Máy chủ Gemini đang quá tải tạm thời (503 UNAVAILABLE). Hệ thống đã tự động thử các model dự phòng nhưng chưa được. Vui lòng bấm 'Thử lại kênh này' sau 5-10 giây."
-            elif "429" in raw_err_s or "RESOURCE_EXHAUSTED" in raw_err_s:
-                clean_msg = "Đạt giới hạn số lượng yêu cầu gọi Gemini (429 Rate Limit). Vui lòng đợi 30 giây rồi thử lại."
             else:
                 clean_msg = f"Không nhận được phản hồi từ AI ({raw_err_s[:150]})"
             raise Exception(clean_msg)
@@ -68427,8 +69002,9 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
 
                 detected_products.append(p_name)
 
-                # 1. Thử lấy trực tiếp từ matched_index mà Gemini đã đối soát
+                # 1. Thử lấy trực tiếp từ matched_index mà Gemini đã đối soát (kèm kiểm tra Category Guard chống AI ghép nhầm danh mục)
                 matched_item = None
+                _cat_guard_rejected_reason = ""
                 if p_matched:
                     if p_matched_idx is not None:
                         try:
@@ -68444,7 +69020,22 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
                                 matched_item = item
                                 break
 
-                if matched_item:
+                    # Kiểm tra Category Guard: chặn ngay nếu AI ghép nhầm chủng loại (vd: DJI Mini 4 Pro -> Ốp iPad, Tai nghe -> Nón lông)
+                    if matched_item:
+                        try:
+                            if AFFILIATE_ROOT not in sys.path:
+                                sys.path.append(AFFILIATE_ROOT)
+                            from link_tracker_sync import detect_product_category
+                            _q_cat = detect_product_category(p_name)
+                            _t_cat = detect_product_category(matched_item.get("name", ""))
+                            if _q_cat and _t_cat and _q_cat != _t_cat:
+                                _cat_guard_rejected_reason = f"Chặn ghép nhầm danh mục ({_q_cat} ≠ {_t_cat}): '{p_name}' ≠ '{matched_item.get('name', '')[:40]}'"
+                                print(f"🛡️ [Category Guard] {_cat_guard_rejected_reason}")
+                                matched_item = None
+                        except Exception:
+                            pass
+
+                if matched_item and (p_score == 0 or p_score >= 75):
                     short_links = sorted(list(matched_item.get("short_links", set())))
                     primary_short = short_links[0] if short_links else ""
                     orig_url = matched_item.get("orig_url", "")
@@ -68466,12 +69057,15 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
                         "channel_folder": channel_folder
                     })
                 else:
-                    # Fallback sang thuật toán đối soát nâng cao (với category guard trong link_tracker_sync)
-                    fb_matches = find_best_matching_products([p_name], brand_key=brand_key, min_score=60)
-                    if fb_matches and fb_matches[0].get("matched"):
-                        fb_item = fb_matches[0]
-                        if p_reason:
-                            fb_item["match_reason"] = p_reason
+                    # Nếu Gemini ĐÃ đánh giá là dict với matched=False (sau khi xem toàn bộ kho kênh) -> TÔN TRỌNG quyết định đó,
+                    # KHÔNG ghi đè bằng fallback ghép từ yếu (tránh 'Tai nghe không dây' -> 'Nón lông dưới không độ C')!
+                    _ai_explicitly_unmatched = isinstance(p, dict) and ("matched" in p) and (not bool(p.get("matched")))
+                    fb_item = None
+                    if not _ai_explicitly_unmatched and not _cat_guard_rejected_reason:
+                        fb_matches = find_best_matching_products([p_name], brand_key=brand_key, min_score=80)
+                        if fb_matches and fb_matches[0].get("matched") and int(fb_matches[0].get("score") or 0) >= 80:
+                            fb_item = fb_matches[0]
+                    if fb_item:
                         matched_affiliate_products.append(fb_item)
                     else:
                         matched_affiliate_products.append({
@@ -68479,7 +69073,7 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
                             "matched": False,
                             "matched_name": "",
                             "score": 0,
-                            "match_reason": p_reason or "Chưa có trong danh sách link đã đăng của kênh",
+                            "match_reason": _cat_guard_rejected_reason or p_reason or "Chưa có trong danh sách link đã đăng của kênh",
                             "orig_url": "",
                             "short_url": "",
                             "all_short_urls": [],
@@ -68494,7 +69088,7 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
                 x_clean = x.strip()
                 if x_clean:
                     detected_products.append(x_clean)
-            matched_affiliate_products = find_best_matching_products(detected_products, brand_key=brand_key, min_score=60)
+            matched_affiliate_products = find_best_matching_products(detected_products, brand_key=brand_key, min_score=80)
 
         # Chuẩn hóa danh sách options để luôn có 3 phương án hợp lệ
         raw_options = result.get("options")
@@ -68543,13 +69137,42 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
         except Exception:
             pass
 
+        thumbnail_design = result.get("thumbnail_design") if isinstance(result.get("thumbnail_design"), dict) else {}
+        thumb_path = ""
+        thumb_generated = False
+        thumb_quota_blocked = False
+        thumb_message = ""
+        thumb_model = ""
+        if thumbnail_design.get("visual_description") and target_save_dir and os.path.exists(target_save_dir):
+            try:
+                thumb_res = generate_and_save_thumbnail(
+                    video_path=video_path,
+                    target_dir=target_save_dir,
+                    thumbnail_design=thumbnail_design,
+                    api_key=api_key,
+                    filename="thumb.jpg",
+                )
+                if thumb_res.get("success") and thumb_res.get("thumb_path"):
+                    thumb_path = thumb_res["thumb_path"]
+                    thumb_generated = True
+                    thumb_model = thumb_res.get("model", "")
+                    thumb_message = f"✅ Đã vẽ và lưu Thumbnail AI 9:16 tại: {thumb_path}"
+                    print(f"🖼️ {thumb_message}")
+                else:
+                    thumb_quota_blocked = bool(thumb_res.get("quota_blocked"))
+                    thumb_message = thumb_res.get("error") or "Không tạo được ảnh thumbnail AI."
+                    print(f"ℹ️ Thumbnail AI: {thumb_message}")
+            except Exception as _eth:
+                thumb_message = f"Lỗi tạo thumbnail AI: {_eth}"
+                print(f"⚠️ {thumb_message}")
+
         # Tự động lưu nháp vào file backend để khi F5/reload trang không bị mất
         if brand_key:
             try:
                 cur_drafts = load_channel_drafts()
                 b_draft = cur_drafts.get(brand_key, {})
                 b_draft.update({
-                    "video": video_path,
+                    "video": edited_video_path or video_path,
                     "excel": excel_path,
                     "options": options,
                     "aiOptions": options,
@@ -68562,10 +69185,13 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
                     "title": default_opt.get("title", ""),
                     "caption": default_opt.get("description", ""),
                     "tags": default_opt.get("hashtags", []),
+                    "thumbnail_design": thumbnail_design,
                     "aiBadgeTitle": True,
                     "aiBadgeCaption": True,
                     "savedAt": int(time.time() * 1000)
                 })
+                if thumb_path:
+                    b_draft["thumb"] = thumb_path
                 cur_drafts[brand_key] = b_draft
                 save_channel_drafts(cur_drafts)
             except Exception as se:
@@ -68573,17 +69199,23 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
 
         # Tự động lưu file ai_metadata.json trực tiếp vào thư mục chứa video
         try:
-            vid_dir = os.path.dirname(video_path)
+            vid_dir = target_save_dir or os.path.dirname(video_path)
             if vid_dir and os.path.exists(vid_dir):
                 meta_file = os.path.join(vid_dir, "ai_metadata.json")
                 meta_payload = {
-                    "video_path": video_path,
+                    "video_path": edited_video_path or video_path,
+                    "analysis_video_path": video_path,
                     "title": default_opt.get("title", ""),
                     "caption": default_opt.get("description", ""),
                     "tags": default_opt.get("hashtags", []),
                     "options": options,
                     "detected_products": detected_products,
                     "matched_affiliate_products": matched_affiliate_products,
+                    "thumbnail_design": thumbnail_design,
+                    "thumb_path": thumb_path,
+                    "thumbnail_generated": thumb_generated,
+                    "thumbnail_quota_blocked": thumb_quota_blocked,
+                    "thumbnail_message": thumb_message,
                     "saved_at": int(time.time() * 1000)
                 }
                 with open(meta_file, "w", encoding="utf-8") as mf:
@@ -68599,7 +69231,13 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
             "matched_affiliate_products": matched_affiliate_products,
             "title": default_opt.get("title", ""),
             "description": default_opt.get("description", ""),
-            "hashtags": default_opt.get("hashtags", [])
+            "hashtags": default_opt.get("hashtags", []),
+            "thumbnail_design": thumbnail_design,
+            "thumbnail_generated": thumb_generated,
+            "thumbnail_quota_blocked": thumb_quota_blocked,
+            "thumbnail_path": thumb_path,
+            "thumbnail_message": thumb_message,
+            "thumbnail_model": thumb_model
         })
 
     except ImportError:
@@ -68638,6 +69276,91 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
             "video_name": v_name,
             "message": f"Kênh [{b_name}] - Video '{v_name}': {clean_err}"
         }), 500
+
+
+@app.route("/api/generate_thumbnail", methods=["POST"])
+def api_generate_thumbnail():
+    """Tạo/vẽ lại Thumbnail AI 9:16 từ prompt thiết kế đã phân tích và lưu thẳng vào thư mục chứa video."""
+    try:
+        data = request.get_json(silent=True) or {}
+        brand_key = (data.get("brand_key") or "").strip()
+        edited_video_path = (data.get("video_path") or "").strip()
+        video_goc_path = (data.get("video_goc_path") or "").strip()
+        src_video = video_goc_path if (video_goc_path and os.path.exists(video_goc_path)) else edited_video_path
+        target_dir = (
+            os.path.dirname(edited_video_path)
+            if (edited_video_path and os.path.exists(edited_video_path))
+            else (os.path.dirname(src_video) if src_video else "")
+        )
+        if not target_dir or not os.path.exists(target_dir):
+            return jsonify({"success": False, "message": "Chưa chọn file video hợp lệ trên máy tính."}), 400
+
+        design = data.get("thumbnail_design") if isinstance(data.get("thumbnail_design"), dict) else {}
+        meta_file = os.path.join(target_dir, "ai_metadata.json")
+        meta_data = {}
+        if os.path.exists(meta_file):
+            try:
+                with open(meta_file, "r", encoding="utf-8") as mf:
+                    meta_data = json.load(mf) or {}
+            except Exception:
+                meta_data = {}
+        if not design and isinstance(meta_data.get("thumbnail_design"), dict):
+            design = meta_data["thumbnail_design"]
+        if not design.get("visual_description"):
+            return jsonify({
+                "success": False,
+                "message": "Video này chưa có Prompt Art Director (thumbnail_design). Hãy bấm 'Gemini: Phân Tích Video' trước."
+            }), 400
+
+        try:
+            from post1.thumbnail_generator import generate_and_save_thumbnail
+        except ImportError:
+            from thumbnail_generator import generate_and_save_thumbnail
+
+        api_key = get_gemini_api_key()
+        res = generate_and_save_thumbnail(
+            video_path=src_video,
+            target_dir=target_dir,
+            thumbnail_design=design,
+            api_key=api_key,
+            filename="thumb.jpg",
+        )
+        if res.get("success") and res.get("thumb_path"):
+            tpath = res["thumb_path"]
+            meta_data["thumb_path"] = tpath
+            meta_data["thumbnail_generated"] = True
+            meta_data["thumbnail_quota_blocked"] = False
+            meta_data["thumbnail_message"] = f"Đã vẽ và lưu Thumbnail 9:16 ({os.path.basename(tpath)})"
+            try:
+                with open(meta_file, "w", encoding="utf-8") as mf:
+                    json.dump(meta_data, mf, ensure_ascii=False, indent=2)
+            except Exception:
+                pass
+            if brand_key:
+                try:
+                    cur_drafts = load_channel_drafts()
+                    if brand_key in cur_drafts:
+                        cur_drafts[brand_key]["thumb"] = tpath
+                        save_channel_drafts(cur_drafts)
+                except Exception:
+                    pass
+            return jsonify({
+                "success": True,
+                "thumbnail_generated": True,
+                "thumbnail_path": tpath,
+                "thumbnail_model": res.get("model", ""),
+                "thumbnail_design": design,
+                "thumbnail_message": f"✅ Đã lưu Thumbnail AI 9:16 tại: {tpath}"
+            })
+        return jsonify({
+            "success": False,
+            "thumbnail_generated": False,
+            "thumbnail_quota_blocked": bool(res.get("quota_blocked")),
+            "thumbnail_design": design,
+            "message": res.get("error") or "Không thể tạo thumbnail AI."
+        }), (429 if res.get("quota_blocked") else 500)
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi tạo Thumbnail AI: {e}"}), 500
 
 
 @app.route("/api/match_affiliate_product", methods=["POST"])
@@ -69641,11 +70364,28 @@ PLATFORM_UPLOAD_MODES_FILE = os.path.join(BASE_DIR, "platform_upload_modes.json"
 THREADS_UPLOAD_MODE_FILE = os.path.join(BASE_DIR, "threads_upload_mode.json")
 CHANNEL_PLATFORM_MODES_FILE = os.path.join(BASE_DIR, "channel_platform_modes.json")
 
+def _resolve_pinterest_task_link(products=None, comments_pin=None, comments_fallback=None, video_path=""):
+    """Resolve Pinterest destination affiliate link via pinterest_adspower_uploader."""
+    try:
+        try:
+            from post1.pinterest_adspower_uploader import resolve_pinterest_affiliate_link
+        except ImportError:
+            from pinterest_adspower_uploader import resolve_pinterest_affiliate_link
+        return resolve_pinterest_affiliate_link(
+            comments=(comments_pin or comments_fallback or []),
+            products=products,
+            video_path=video_path or "",
+        )
+    except Exception:
+        return ""
+
+
 DEFAULT_PLATFORM_MODES = {
     "facebook": "api",
     "instagram": "api",
     "youtube": "api",
-    "threads": "adspower"
+    "threads": "adspower",
+    "pinterest": "adspower"
 }
 
 def load_platform_upload_modes():
@@ -69668,11 +70408,13 @@ def load_platform_upload_modes():
             pass
     return modes
 
-ALL_MODE_PLATFORMS = ["facebook", "instagram", "youtube", "threads", "tiktok", "zalo"]
+ALL_MODE_PLATFORMS = ["facebook", "instagram", "youtube", "threads", "tiktok", "zalo", "pinterest"]
 ZALO_NATIVE_DEFAULT_CHANNELS = {"review_that_viec_that", "noi_that_dung_that", "dung_roi_moi_noi"}
 
 def _normalize_platform_mode_value(plat: str, raw_mode: str) -> str:
     m = str(raw_mode or "").lower().strip()
+    if plat == "pinterest":
+        return "adspower"
     if m == "adspower":
         return "adspower"
     if m in ("native", "local", "mac", "default"):
@@ -69756,6 +70498,247 @@ def api_ig_reels_link_mode():
         return jsonify({"success": True, "mode": m})
     return jsonify({"success": True, "mode": get_ig_reels_link_mode()})
 
+
+ADSPOWER_EXEC_SETTINGS_FILE = os.path.join(BASE_DIR, "data", "adspower_exec_settings.json")
+
+
+def get_adspower_exec_settings():
+    defaults = {"max_concurrent_profiles": 4, "auto_retry_rounds": 2}
+    try:
+        if os.path.exists(ADSPOWER_EXEC_SETTINGS_FILE):
+            with open(ADSPOWER_EXEC_SETTINGS_FILE, "r", encoding="utf-8") as f:
+                raw = json.load(f) or {}
+            mcp = max(1, min(20, int(raw.get("max_concurrent_profiles", 4))))
+            arr = max(0, min(5, int(raw.get("auto_retry_rounds", 2))))
+            return {"max_concurrent_profiles": mcp, "auto_retry_rounds": arr}
+    except Exception:
+        pass
+    return defaults
+
+
+def set_adspower_exec_settings(max_concurrent_profiles=None, auto_retry_rounds=None):
+    cur = get_adspower_exec_settings()
+    if max_concurrent_profiles is not None:
+        try:
+            cur["max_concurrent_profiles"] = max(1, min(20, int(max_concurrent_profiles)))
+        except Exception:
+            pass
+    if auto_retry_rounds is not None:
+        try:
+            cur["auto_retry_rounds"] = max(0, min(5, int(auto_retry_rounds)))
+        except Exception:
+            pass
+    try:
+        os.makedirs(os.path.dirname(ADSPOWER_EXEC_SETTINGS_FILE), exist_ok=True)
+        with open(ADSPOWER_EXEC_SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(cur, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    # Đồng bộ ngay giới hạn luồng sang Windows Worker nếu đang online
+    try:
+        from remote_bridge import WINDOWS_BASE_URL
+        requests.post(
+            f"{WINDOWS_BASE_URL}/api/worker_settings",
+            json={"max_concurrent_profiles": cur["max_concurrent_profiles"]},
+            timeout=2.0,
+        )
+    except Exception:
+        pass
+    return cur
+
+
+@app.route("/api/adspower_execution_settings", methods=["GET", "POST"])
+def api_adspower_execution_settings():
+    if request.method == "POST":
+        data = request.get_json(silent=True) or {}
+        cfg = set_adspower_exec_settings(
+            max_concurrent_profiles=data.get("max_concurrent_profiles"),
+            auto_retry_rounds=data.get("auto_retry_rounds"),
+        )
+        return jsonify({"success": True, **cfg})
+    return jsonify({"success": True, **get_adspower_exec_settings()})
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# GOOGLE DRIVE UPLOADER (ĐẨY VIDEO ĐÃ ĐĂNG LÊN DRIVE THEO KÊNH / HÀNG LOẠT)
+# ═══════════════════════════════════════════════════════════════════════════
+@app.route("/api/gdrive/channels-summary", methods=["GET"])
+def api_gdrive_channels_summary():
+    try:
+        from gdrive_video_uploader import get_channels_drive_summary, get_drive_auth_status, get_selected_drive_folder
+        source_type = (request.args.get("source_type") or "published").strip().lower()
+        brands = load_brands()
+        items = get_channels_drive_summary(brands, source_type=source_type)
+        redir = request.host_url.rstrip("/") + "/api/gdrive/oauth-callback"
+        auth = get_drive_auth_status(redirect_uri=redir)
+        sel = get_selected_drive_folder()
+        return jsonify({
+            "success": True,
+            "source_type": "douyin" if source_type == "douyin" else "published",
+            "channels": items,
+            "selected_folder": sel,
+            "drive_url": sel["url"],
+            "auth": auth,
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/folders", methods=["GET"])
+def api_gdrive_folders_list():
+    try:
+        from gdrive_video_uploader import list_drive_root_folders
+        return jsonify(list_drive_root_folders())
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/folders/select", methods=["POST"])
+def api_gdrive_folders_select():
+    try:
+        from gdrive_video_uploader import set_selected_drive_folder
+        data = request.get_json(silent=True) or {}
+        fid = str(data.get("folder_id") or "").strip()
+        fname = str(data.get("folder_name") or "").strip()
+        if not fid:
+            return jsonify({"success": False, "message": "Thiếu folder_id"}), 400
+        sel = set_selected_drive_folder(fid, fname)
+        return jsonify({"success": True, "selected_folder": sel, "drive_url": sel["url"]})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/folders/create", methods=["POST"])
+def api_gdrive_folders_create():
+    try:
+        from gdrive_video_uploader import create_drive_root_folder
+        data = request.get_json(silent=True) or {}
+        fname = str(data.get("folder_name") or "").strip()
+        select_default = bool(data.get("select_as_default", True))
+        res = create_drive_root_folder(fname, select_as_default=select_default)
+        return jsonify(res), (200 if res.get("success") else 400)
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/auth-status", methods=["GET"])
+def api_gdrive_auth_status():
+    try:
+        from gdrive_video_uploader import get_drive_auth_status
+        redir = request.host_url.rstrip("/") + "/api/gdrive/oauth-callback"
+        return jsonify(get_drive_auth_status(redirect_uri=redir))
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/oauth-callback", methods=["GET"])
+def api_gdrive_oauth_callback():
+    try:
+        from gdrive_video_uploader import exchange_drive_oauth_code
+        code = (request.args.get("code") or "").strip()
+        state = (request.args.get("state") or "").strip()
+        err = (request.args.get("error") or "").strip()
+        if err:
+            return f"<html><body style='background:#0f172a;color:#fca5a5;font-family:sans-serif;padding:40px;text-align:center;'><h2>❌ Đăng nhập Google Drive bị hủy: {err}</h2><p>Bạn có thể đóng tab này.</p></body></html>", 400
+        if not code:
+            return "<html><body style='background:#0f172a;color:#fca5a5;font-family:sans-serif;padding:40px;text-align:center;'><h2>❌ Thiếu mã xác thực (code)</h2></body></html>", 400
+        redir = request.host_url.rstrip("/") + "/api/gdrive/oauth-callback"
+        res = exchange_drive_oauth_code(code=code, state=state, redirect_uri=redir)
+        em = res.get("email") or "Google Drive"
+        return (
+            "<html><body style='background:#0f172a;color:#6ee7b7;font-family:sans-serif;padding:48px;text-align:center;'>"
+            f"<h2>✅ Đã kết nối Google Drive thành công ({em})!</h2>"
+            "<p style='color:#cbd5e1;'>Token đã được lưu vĩnh viễn trên máy Mac. Bạn có thể đóng tab này và quay lại Dashboard bấm Upload ngay.</p>"
+            "<script>try{if(window.opener&&window.opener.openDriveUploadModal){window.opener.openDriveUploadModal();}}catch(e){}</script>"
+            "</body></html>"
+        )
+    except Exception as e:
+        return f"<html><body style='background:#0f172a;color:#fca5a5;font-family:sans-serif;padding:40px;text-align:center;'><h2>❌ Lỗi lưu token Google Drive</h2><pre>{e}</pre></body></html>", 500
+
+
+@app.route("/api/gdrive/upload", methods=["POST"])
+def api_gdrive_upload():
+    try:
+        from gdrive_video_uploader import start_drive_upload_job
+        data = request.get_json(silent=True) or {}
+        brand_keys = data.get("brand_keys") or []
+        if isinstance(brand_keys, str):
+            brand_keys = [brand_keys]
+        if not brand_keys and data.get("brand_key"):
+            brand_keys = [data.get("brand_key")]
+        upload_all = bool(data.get("upload_all", False))
+        try:
+            count_per_channel = max(1, int(data.get("count_per_channel") or 1))
+        except Exception:
+            count_per_channel = 1
+        delete_mp4 = bool(data.get("delete_mp4_after_upload", False))
+        target_folder_id = str(data.get("target_folder_id") or "").strip() or None
+        target_folder_name = str(data.get("target_folder_name") or "").strip() or None
+        source_type = str(data.get("source_type") or "published").strip().lower()
+        brands = load_brands()
+        res = start_drive_upload_job(
+            brands_dict=brands,
+            brand_keys=brand_keys,
+            count_per_channel=count_per_channel,
+            upload_all=upload_all,
+            delete_mp4_after_upload=delete_mp4,
+            target_root_folder_id=target_folder_id,
+            target_root_folder_name=target_folder_name,
+            source_type=source_type,
+        )
+        return jsonify(res), (200 if res.get("success") else 400)
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/job/<job_id>", methods=["GET"])
+def api_gdrive_job_status(job_id):
+    try:
+        from gdrive_video_uploader import get_drive_job_status
+        st = get_drive_job_status(job_id)
+        if not st:
+            return jsonify({"success": False, "message": "Không tìm thấy tiến trình upload Drive"}), 404
+        return jsonify({"success": True, "job": st})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/job/<job_id>/cancel", methods=["POST"])
+def api_gdrive_job_cancel(job_id):
+    try:
+        from gdrive_video_uploader import cancel_drive_job
+        ok = cancel_drive_job(job_id)
+        return jsonify({"success": ok})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/pending-cleanup", methods=["GET"])
+def api_gdrive_pending_cleanup():
+    try:
+        from gdrive_video_uploader import list_uploaded_not_deleted_videos
+        items = list_uploaded_not_deleted_videos()
+        total_mb = round(sum(x.get("size_mb", 0) for x in items), 1)
+        return jsonify({"success": True, "items": items, "total_mb": total_mb})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/gdrive/trash-local", methods=["POST"])
+def api_gdrive_trash_local():
+    try:
+        from gdrive_video_uploader import trash_uploaded_video_mp4s
+        data = request.get_json(silent=True) or {}
+        paths = data.get("folder_paths") or []
+        if isinstance(paths, str):
+            paths = [paths]
+        if not paths and data.get("folder_path"):
+            paths = [data.get("folder_path")]
+        res = trash_uploaded_video_mp4s(paths)
+        return jsonify(res), (200 if res.get("success") else 400)
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
 def get_effective_upload_modes_for_brand(brand_key=None, explicit_modes=None):
     global_modes = load_platform_upload_modes()
     ch_modes = load_channel_platform_modes() if brand_key else {}
@@ -69771,7 +70754,7 @@ def get_effective_upload_modes_for_brand(brand_key=None, explicit_modes=None):
         elif isinstance(explicit_modes, dict) and explicit_modes.get(p):
             m = explicit_modes.get(p)
         else:
-            if p == "tiktok":
+            if p in ("tiktok", "pinterest"):
                 m = "adspower"
             elif p == "zalo":
                 m = "native" if bk.lower() in ZALO_NATIVE_DEFAULT_CHANNELS else "adspower"
@@ -71827,6 +72810,11 @@ def ai_chat():
 
 
                 if resp and resp.text:
+                    try:
+                        from gemini_quota_monitor import record_gemini_usage
+                        record_gemini_usage(api_key, m, "AI Chat Dashboard")
+                    except Exception:
+                        pass
 
 
 
@@ -78163,22 +79151,12 @@ CHỈ TRẢ VỀ DUY NHẤT CHUỖI JSON HỢP LỆ."""
 
 
                 resp = client.models.generate_content(model=model_name, contents=prompt)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                 if resp and (resp.text or "").strip():
+                    try:
+                        from gemini_quota_monitor import record_gemini_usage
+                        record_gemini_usage(api_key, model_name, "Tạo lại SEO / Cứu Flop")
+                    except Exception:
+                        pass
 
 
 
@@ -79682,7 +80660,7 @@ YÊU CẦU ĐẶC BIỆT KHI CỨU FLOP:
 
 
 
-   - Lời kêu gọi hành động (CTA) ghim link mua hàng tự nhiên: "Link chi tiết và ưu đãi mình để sẵn dưới bình luận/bio nhé! 👇"
+   - TUYỆT ĐỐI KHÔNG viết các câu kêu gọi xem link dưới bình luận/comment/bio (như "Link ở dưới phần bình luận nha", "Link chi tiết mình để dưới bình luận/bio nhé"). Chỉ tập trung vào nội dung review sản phẩm tự nhiên.
 
 
 
@@ -80115,22 +81093,12 @@ Trả về DUY NHẤT chuỗi JSON hợp lệ (KHÔNG bọc markdown ```json, kh
 
 
                 resp = client.models.generate_content(model=model_name, contents=prompt)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                 if resp and (resp.text or "").strip():
+                    try:
+                        from gemini_quota_monitor import record_gemini_usage
+                        record_gemini_usage(api_key, model_name, "Tạo lại SEO / Cứu Flop")
+                    except Exception:
+                        pass
 
 
 
@@ -84545,134 +85513,15 @@ def generate_batch_custom_links():
 
 
 
-        # Lọc danh sách link Shopee hợp lệ
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        # Lọc danh sách link Shopee hợp lệ (dedup & giới hạn cứng tối đa 3 sản phẩm/video)
         clean_links = []
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
         for l in raw_links:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
             u = str(l).strip()
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-            if u.startswith("http://") or u.startswith("https://"):
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            if (u.startswith("http://") or u.startswith("https://")) and u not in clean_links:
                 clean_links.append(u)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        clean_links = clean_links[:3]
 
         if not clean_links:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
             return jsonify({"success": False, "message": "Vui lòng nhập ít nhất 1 đường link Shopee gốc hợp lệ!"}), 400
 
 
@@ -86603,7 +87452,8 @@ def serve_product_image():
 
 
 
-        return send_file(os.path.abspath(path), mimetype="image/jpeg")
+        mime_guessed, _ = mimetypes.guess_type(path)
+        return send_file(os.path.abspath(path), mimetype=mime_guessed or "image/jpeg")
 
 
 
@@ -87254,7 +88104,7 @@ def clean_orig_url(url: str) -> str:
 
 def parse_existing_csv_products(csv_path):
     """
-    Đọc file CSV và gom nhóm theo từng sản phẩm (tối đa 4 sản phẩm).
+    Đọc file CSV và gom nhóm theo từng sản phẩm (giới hạn cứng tối đa 3 sản phẩm).
     """
     if not os.path.exists(csv_path):
         return []
@@ -87307,7 +88157,7 @@ def parse_existing_csv_products(csv_path):
             continue
 
         if key not in products_map:
-            if len(order_keys) >= 4:
+            if len(order_keys) >= 3:
                 continue
             order_keys.append(key)
             products_map[key] = {
@@ -87326,40 +88176,39 @@ def parse_existing_csv_products(csv_path):
     return [products_map[k] for k in order_keys]
 
 
-def merge_and_write_video_csv(folder_path, new_items=None, new_raw_rows=None, brand_key=None, video_path=None, goc_col=0, sub1_col=1, sub2_col=2, custom_col=6):
+def merge_and_write_video_csv(folder_path, new_items=None, new_raw_rows=None, brand_key=None, video_path=None, goc_col=0, sub1_col=1, sub2_col=2, custom_col=6, replace_existing=False):
     """
-    Gộp tất cả sản phẩm trong folder video:
-    - Đọc các sản phẩm đang có từ AffiliateBatchCustomLinks.csv và các file .csv khác trong folder.
-    - Gộp thêm new_items (dict) hoặc new_raw_rows (từ Master CSV).
-    - Giữ tối đa 4 sản phẩm, không bị trùng lặp.
+    Ghi/gộp sản phẩm trong folder video:
+    - Nếu replace_existing=True (khi phân bổ Master CSV mới): thay thế sạch sản phẩm cũ để KHÔNG dính link cũ hoặc vượt quá 3 sản phẩm.
+    - Giới hạn cứng TỐI ĐA 3 sản phẩm, không bị trùng lặp.
     - Ghi lại 1 file AffiliateBatchCustomLinks.csv DUY NHẤT chuẩn 7 nền tảng.
-    - Tự động tải ảnh product_1.jpg... (trong thread ngầm không block).
-    - Trả về danh sách sản phẩm và tag lines.
     """
+    MAX_PRODS = 3
     if not folder_path or not os.path.exists(folder_path):
         return {"success": False, "message": f"Thư mục không tồn tại: {folder_path}"}
 
     existing_products = []
     seen_keys = set()
-
-    # 1. Đọc AffiliateBatchCustomLinks.csv chính nếu đã có
     main_csv = os.path.join(folder_path, "AffiliateBatchCustomLinks.csv")
-    if os.path.exists(main_csv):
-        for p in parse_existing_csv_products(main_csv):
-            k = clean_orig_url(p.get("orig_url")) or p.get("name")
-            if k and k not in seen_keys:
-                seen_keys.add(k)
-                existing_products.append(p)
 
-    # 2. Đọc các file CSV khác trong folder (nếu có file cũ từ Shopee tải về)
-    for f in glob.glob(os.path.join(folder_path, "*.csv")):
-        if os.path.abspath(f) == os.path.abspath(main_csv):
-            continue
-        for p in parse_existing_csv_products(f):
-            k = clean_orig_url(p.get("orig_url")) or p.get("name")
-            if k and k not in seen_keys and len(existing_products) < 4:
-                seen_keys.add(k)
-                existing_products.append(p)
+    if not replace_existing:
+        # 1. Đọc AffiliateBatchCustomLinks.csv chính nếu đã có
+        if os.path.exists(main_csv):
+            for p in parse_existing_csv_products(main_csv):
+                k = clean_orig_url(p.get("orig_url")) or p.get("name")
+                if k and k not in seen_keys and len(existing_products) < MAX_PRODS:
+                    seen_keys.add(k)
+                    existing_products.append(p)
+
+        # 2. Đọc các file CSV khác trong folder (nếu có file cũ từ Shopee tải về)
+        for f in glob.glob(os.path.join(folder_path, "*.csv")):
+            if os.path.abspath(f) == os.path.abspath(main_csv):
+                continue
+            for p in parse_existing_csv_products(f):
+                k = clean_orig_url(p.get("orig_url")) or p.get("name")
+                if k and k not in seen_keys and len(existing_products) < MAX_PRODS:
+                    seen_keys.add(k)
+                    existing_products.append(p)
 
     # 3. Gộp new_items (dạng dict object)
     if new_items:
@@ -87389,7 +88238,7 @@ def merge_and_write_video_csv(folder_path, new_items=None, new_raw_rows=None, br
                         if not found_p["platform_links"].get(plat):
                             found_p["platform_links"][plat] = primary_short
             else:
-                if len(existing_products) < 4:
+                if len(existing_products) < MAX_PRODS:
                     plat_map = {}
                     if shorts and len(shorts) >= len(BATCH_CUSTOM_PLATFORMS):
                         for idx, plat in enumerate(BATCH_CUSTOM_PLATFORMS):
@@ -87431,7 +88280,7 @@ def merge_and_write_video_csv(folder_path, new_items=None, new_raw_rows=None, br
                 if sub1 and custom:
                     found_p["platform_links"][sub1] = custom
             else:
-                if len(existing_products) < 4:
+                if len(existing_products) < MAX_PRODS:
                     new_p = {
                         "orig_url": orig,
                         "name": extract_product_name_from_url(orig) or f"Sản phẩm {len(existing_products)+1}",
@@ -87443,8 +88292,17 @@ def merge_and_write_video_csv(folder_path, new_items=None, new_raw_rows=None, br
     if not existing_products:
         return {"success": False, "message": "Không có sản phẩm nào để tạo file CSV!"}
 
-    # Tối đa 4 sản phẩm
-    final_products = existing_products[:4]
+    # Giới hạn cứng tối đa 3 sản phẩm
+    final_products = existing_products[:MAX_PRODS]
+
+    # Xóa ảnh product_4.jpg thừa (nếu trước đây từng lưu 4 sản phẩm)
+    if replace_existing:
+        _extra_img = os.path.join(folder_path, "product_4.jpg")
+        if os.path.exists(_extra_img):
+            try:
+                os.remove(_extra_img)
+            except Exception:
+                pass
 
     channel_sub3 = get_brand_sub_id3(brand_key) if brand_key else "affiliate"
     video_name = os.path.splitext(os.path.basename(video_path))[0] if video_path else ""
@@ -87896,6 +88754,139 @@ def api_zalo_schedule_status():
     except Exception as e:
         print(f"❌ Lỗi API zalo_schedule/status: {e}", flush=True)
         return jsonify({"success": False, "message": str(e)}), 500
+
+
+SHOPEE_IOS_TASKS = {}
+SHOPEE_IOS_CANCELLED = set()
+SHOPEE_IOS_LOCK = threading.Lock()
+
+
+@app.route("/api/shopee_video_ios/status", methods=["GET"])
+def api_shopee_video_ios_status():
+    try:
+        from shopee_video_ios_uploader import check_iphone_mirroring_status
+        return jsonify(check_iphone_mirroring_status())
+    except Exception as e:
+        return jsonify({"online": False, "error": str(e)}), 500
+
+
+@app.route("/api/shopee_video_ios/upload", methods=["POST"])
+def api_shopee_video_ios_upload():
+    try:
+        data = request.get_json(silent=True) or {}
+        brand_key = (data.get("brand_key") or "noi_that_dung_that").strip()
+        video_path = (data.get("video_path") or "").strip()
+        title = (data.get("title") or "").strip()
+        caption = (data.get("caption") or "").strip()
+        tags = data.get("tags") or []
+        auto_publish = bool(data.get("auto_publish", True))
+
+        brands = load_brands()
+        brand_name = brands.get(brand_key, {}).get("name", brand_key)
+
+        tid = str(uuid.uuid4())[:8]
+        params = {
+            "brand_key": brand_key,
+            "brand_name": brand_name,
+            "video_path": video_path,
+            "title": title or (os.path.splitext(os.path.basename(video_path))[0] if video_path else f"Video {brand_name}"),
+            "caption": caption,
+            "products": [],
+            "platforms": ["shopee_video"],
+            "youtube_tags": tags,
+            "schedule_time": None,
+            "auto_publish": auto_publish,
+            "strict_mode": False,
+            "adspower_target": "mac",
+        }
+        tasks[tid] = {
+            "id": tid,
+            "brand_key": brand_key,
+            "brand_name": brand_name,
+            "status": "RUNNING",
+            "progress": 5,
+            "progress_detail": "Đang bắt đầu đăng Shopee Video (AirDrop ➔ iPhone)...",
+            "created_at": datetime.now().strftime("%H:%M:%S"),
+            "created_date": datetime.now().strftime("%d/%m/%Y"),
+            "logs": [f"📡 Bắt đầu tác vụ Shopee Video iOS (AirDrop ➔ Phản chiếu iPhone) cho {brand_name}"],
+            "results": {},
+            "video_path": video_path,
+            "video_name": os.path.basename(video_path) if video_path else "",
+            "platforms": ["shopee_video"],
+            "schedule_display": "",
+            "youtube_tags": tags,
+            "successful_platforms": [],
+            "failed_platforms": [],
+            "params": params,
+        }
+        while len(tasks) > MAX_TASKS_HISTORY:
+            tasks.popitem(last=False)
+
+        with SHOPEE_IOS_LOCK:
+            SHOPEE_IOS_TASKS[tid] = {
+                "id": tid,
+                "brand_key": brand_key,
+                "status": "RUNNING",
+                "message": tasks[tid]["progress_detail"],
+                "logs": list(tasks[tid]["logs"]),
+            }
+
+        save_persisted_tasks()
+        threading.Thread(target=run_upload_task, args=(tid, params), daemon=True).start()
+        return jsonify({"success": True, "task_id": tid})
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi khởi tạo Shopee Video iOS: {e}"}), 500
+
+
+@app.route("/api/shopee_video_ios/task/<tid>", methods=["GET"])
+def api_shopee_video_ios_task(tid):
+    main_t = tasks.get(tid)
+    if main_t:
+        return jsonify({
+            "success": True,
+            "task": {
+                "id": tid,
+                "brand_key": main_t.get("brand_key"),
+                "status": main_t.get("status"),
+                "message": main_t.get("progress_detail") or "",
+                "logs": list(main_t.get("logs") or []),
+                "results": dict(main_t.get("results") or {}),
+            }
+        })
+    with SHOPEE_IOS_LOCK:
+        t = SHOPEE_IOS_TASKS.get(tid)
+        if not t:
+            return jsonify({"success": False, "message": "Không tìm thấy tác vụ"}), 404
+        return jsonify({"success": True, "task": dict(t, logs=list(t.get("logs") or []))})
+
+
+@app.route("/api/shopee_video_ios/cancel", methods=["POST"])
+def api_shopee_video_ios_cancel():
+    data = request.get_json(silent=True) or {}
+    tid = (data.get("task_id") or "").strip()
+    with SHOPEE_IOS_LOCK:
+        if tid:
+            SHOPEE_IOS_CANCELLED.add(tid)
+            cancelled_tasks.add(tid)
+            if tid in SHOPEE_IOS_TASKS and SHOPEE_IOS_TASKS[tid].get("status") == "RUNNING":
+                SHOPEE_IOS_TASKS[tid]["message"] = "Đang hủy tiến trình..."
+            if tid in tasks and tasks[tid].get("status") in ("RUNNING", "QUEUED"):
+                tasks[tid]["status"] = "CANCELLED"
+                tasks[tid]["progress_detail"] = "Đang hủy đăng Shopee Video..."
+                tasks[tid].setdefault("logs", []).append("🛑 Người dùng đã bấm Hủy Đăng Shopee Video!")
+                save_persisted_tasks()
+        else:
+            for k, v in list(tasks.items()):
+                if v.get("status") in ("RUNNING", "QUEUED") and "shopee_video" in (v.get("platforms") or []):
+                    SHOPEE_IOS_CANCELLED.add(k)
+                    cancelled_tasks.add(k)
+                    v["status"] = "CANCELLED"
+                    v["progress_detail"] = "Đang hủy đăng Shopee Video..."
+                    v.setdefault("logs", []).append("🛑 Người dùng đã bấm Hủy Đăng Shopee Video!")
+            for k, v in SHOPEE_IOS_TASKS.items():
+                if v.get("status") == "RUNNING":
+                    SHOPEE_IOS_CANCELLED.add(k)
+    return jsonify({"success": True, "message": "Đã gửi lệnh hủy đăng Shopee Video!"})
 
 
 @app.route("/api/tiktok_schedule/start", methods=["POST"])
@@ -89106,22 +90097,9 @@ def generate_master_batch_custom_links():
 
 
             if not clean_links:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                 continue
+            # Giới hạn cứng tối đa 3 sản phẩm/kênh trong Master Batch
+            clean_links = clean_links[:3]
 
 
 
@@ -94562,8 +95540,43 @@ def distribute_master_custom_links():
 
 
 
-            # TỰ ĐỘNG GỘP VÀO FILE CSV DUY NHẤT CỦA FOLDER ĐÍCH (KHÔNG GHI ĐÈ, GIỮ LẠI CÁC SẢN PHẨM CŨ ĐÃ NẠP)
-            merge_res = merge_and_write_video_csv(target_folder, new_raw_rows=rows, brand_key=bkey, video_path=active_vp, goc_col=goc_col, sub1_col=sub1_col, sub2_col=sub2_col, custom_col=custom_col)
+            # Đối soát với master_map để CHẶN TUYỆT ĐỐI việc file CSV đợt cũ đè link sai sang video đợt mới!
+            _rows_to_write = rows
+            _mm_ch = (master_map.get("channels") or {}).get(bkey) if isinstance(master_map, dict) else None
+            if _mm_ch and isinstance(_mm_ch.get("links"), list) and _mm_ch.get("links"):
+                _mm_folder = (_mm_ch.get("folder_path") or "").strip()
+                _same_video_folder = (
+                    (not _mm_folder)
+                    or (os.path.abspath(_mm_folder) == os.path.abspath(target_folder))
+                )
+                if _same_video_folder:
+                    def _url_item_sig(u):
+                        u_c = clean_orig_url(u)
+                        m_id = re.search(r'i\.(\d+)\.(\d+)', u_c)
+                        return f"id:{m_id.group(1)}.{m_id.group(2)}" if m_id else u_c.lower()
+                    _expected_sigs = {_url_item_sig(u) for u in _mm_ch["links"][:3] if u}
+                    _matched_rows = [
+                        r for r in rows
+                        if len(r) > goc_col and _url_item_sig(r[goc_col]) in _expected_sigs
+                    ]
+                    if _matched_rows:
+                        _rows_to_write = _matched_rows
+                    else:
+                        print(f"🛡️ [Chặn CSV cũ/sai kênh] Kênh '{bname}' ({bkey}): CSV tải về KHÔNG khớp bất kỳ link nào trong Master Batch hiện tại — bỏ qua để không gắn sai sản phẩm!")
+                        continue
+
+            # Ghi SẠCH (replace_existing=True) file AffiliateBatchCustomLinks.csv vào folder đích (tối đa 3 sản phẩm)
+            merge_res = merge_and_write_video_csv(
+                target_folder,
+                new_raw_rows=_rows_to_write,
+                brand_key=bkey,
+                video_path=active_vp,
+                goc_col=goc_col,
+                sub1_col=sub1_col,
+                sub2_col=sub2_col,
+                custom_col=custom_col,
+                replace_existing=True,
+            )
             target_csv_path = os.path.join(target_folder, "AffiliateBatchCustomLinks.csv")
             products = parse_link_file(target_csv_path)
             tag_lines = []
@@ -94720,35 +95733,11 @@ def distribute_master_custom_links():
 
             })
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+        if not distributed_channels:
+            return jsonify({
+                "success": False,
+                "message": "🛡️ File CSV từ Shopee KHÔNG khớp bất kỳ link nào trong file Master đợt hiện tại (có thể là file CSV cũ của đợt trước)! Hệ thống đã chặn không ghi đè để tránh gắn sai sản phẩm."
+            }), 400
 
         # Tự động lưu 1 bản file CSV/XLSX kết quả vào đúng folder Batch trong "Tổng hợp Link Affiliate"
 
@@ -96494,6 +97483,131 @@ def sync_all_yt_thumbnails_to_fb_route():
 
 
 
+@app.route("/api/article-post/generate-image", methods=["POST"])
+def api_article_post_generate_image():
+    """Tạo Bài Viết trọn gói cho 1 kênh: random link Shopee -> tải ảnh gốc -> gen N ảnh mới (Gemini API Key hoặc Chrome Gemini Web) -> gen caption bằng Gemini API."""
+    try:
+        from urllib.parse import quote
+        from gemini_web_image_gen import prepare_channel_article_image
+
+        data = request.json or {}
+        brand_key = (data.get("brand_key") or "").strip()
+        if not brand_key:
+            return jsonify({"success": False, "message": "Thiếu brand_key"}), 400
+        product_name = (data.get("product_name") or "").strip()
+        product_link = (data.get("product_link") or "").strip()
+        image_source = (data.get("image_source") or "chrome").strip().lower()
+        try:
+            image_count = max(1, min(10, int(data.get("image_count") or 1)))
+        except Exception:
+            image_count = 1
+
+        res = prepare_channel_article_image(
+            brand_key=brand_key,
+            product_name=product_name,
+            product_link=product_link,
+            image_source=image_source,
+            image_count=image_count,
+        )
+        ts_now = int(time.time())
+        if res.get("success"):
+            paths = res.get("image_paths") or ([res["image_path"]] if res.get("image_path") else [])
+            res["image_paths"] = paths
+            res["image_urls"] = [f"/api/article-post/image?path={quote(p)}&t={ts_now}_{i}" for i, p in enumerate(paths)]
+            res["image_path"] = paths[0] if paths else ""
+            res["image_url"] = res["image_urls"][0] if res["image_urls"] else ""
+        else:
+            res["message"] = res.get("error") or "Không tạo được ảnh Gemini"
+        return jsonify(res)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return jsonify({"success": False, "message": f"Lỗi tạo bài viết: {str(e)}"}), 500
+
+
+@app.route("/api/article-post/generate-caption", methods=["POST"])
+def api_article_post_generate_caption():
+    """Dùng Gemini API Key viết caption bài đăng (không có câu CTA bình luận cũ, hashtag 100% chữ thường)."""
+    try:
+        from gemini_web_image_gen import generate_article_caption_with_gemini
+        data = request.json or {}
+        brand_key = (data.get("brand_key") or "").strip()
+        product_name = (data.get("product_name") or "").strip()
+        try:
+            image_count = max(1, min(10, int(data.get("image_count") or 1)))
+        except Exception:
+            image_count = 1
+        if not brand_key:
+            return jsonify({"success": False, "message": "Thiếu brand_key"}), 400
+        res = generate_article_caption_with_gemini(brand_key=brand_key, product_name=product_name, image_count=image_count)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/article-post/image", methods=["GET"])
+def api_article_post_serve_image():
+    """Trả về file ảnh preview bài viết đã gen/chọn trong thư mục Affiliate."""
+    from flask import send_file
+    raw_p = (request.args.get("path") or "").strip()
+    if not raw_p or not os.path.exists(raw_p):
+        return jsonify({"success": False, "message": "Không tìm thấy ảnh"}), 404
+    abs_p = os.path.abspath(raw_p)
+    aff_root = os.path.abspath(os.path.dirname(BASE_DIR))
+    if not abs_p.startswith(aff_root):
+        return jsonify({"success": False, "message": "Đường dẫn ảnh không hợp lệ"}), 403
+    return send_file(abs_p)
+
+
+@app.route("/api/article-post/upload-image", methods=["POST"])
+def api_article_post_upload_image():
+    """Cho phép chọn/upload 1 hoặc nhiều ảnh thủ công cho 1 kênh ở tab Đăng Bài Viết."""
+    try:
+        from urllib.parse import quote
+        from gemini_web_image_gen import _resolve_brand_root
+
+        brand_key = (request.form.get("brand_key") or "").strip()
+        files = request.files.getlist("images") or []
+        if not files and request.files.get("image"):
+            files = [request.files.get("image")]
+        if not brand_key or not files:
+            return jsonify({"success": False, "message": "Thiếu brand_key hoặc file ảnh"}), 400
+        root_dir = _resolve_brand_root(brand_key) or os.path.join(BASE_DIR, "scratch")
+        out_dir = os.path.join(root_dir, "video_việt_hóa", "_article_images", "manual")
+        os.makedirs(out_dir, exist_ok=True)
+        ts_now = int(time.time())
+        saved_paths = []
+        saved_urls = []
+        for idx, f in enumerate(files[:10], 1):
+            ext = os.path.splitext(f.filename or "img.png")[1].lower() or ".png"
+            out_path = os.path.join(out_dir, f"{brand_key}_{ts_now}_{idx}{ext}")
+            f.save(out_path)
+            saved_paths.append(out_path)
+            saved_urls.append(f"/api/article-post/image?path={quote(out_path)}&t={ts_now}_{idx}")
+        return jsonify({
+            "success": True,
+            "image_path": saved_paths[0],
+            "image_url": saved_urls[0],
+            "image_paths": saved_paths,
+            "image_urls": saved_urls,
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+def _import_post_daily_photo_poster():
+    import importlib.util
+    dpp_path = os.path.join(POST_DIR, "daily_photo_poster.py")
+    if POST_DIR not in sys.path:
+        sys.path.insert(0, POST_DIR)
+    if BASE_DIR not in sys.path:
+        sys.path.insert(0, BASE_DIR)
+    spec = importlib.util.spec_from_file_location("post1_daily_photo_poster", dpp_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 @app.route("/api/article-post/publish", methods=["POST"])
 
 
@@ -96798,7 +97912,8 @@ def api_article_post_publish():
 
 
 
-        from POST.daily_photo_poster import publish_daily_photo_post
+        _dpp_mod = _import_post_daily_photo_poster()
+        publish_daily_photo_post = _dpp_mod.publish_daily_photo_post
 
 
 
@@ -96910,22 +98025,10 @@ def api_article_post_publish():
 
 
 
-            schedule_time=schedule_time
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            schedule_time=schedule_time,
+            custom_image_path=data.get("image_path"),
+            custom_image_paths=data.get("image_paths") if isinstance(data.get("image_paths"), list) else None,
+            publish_mode=(data.get("publish_mode") or "api").strip().lower(),
         )
 
 
@@ -97214,23 +98317,11 @@ def api_article_post_publish_all():
 
 
 
-        from POST.daily_photo_poster import run_daily_photo_job
+        _dpp_mod = _import_post_daily_photo_poster()
+        run_daily_photo_job = _dpp_mod.run_daily_photo_job
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-        results = run_daily_photo_job(platforms=platforms, schedule_time=schedule_time)
+        publish_mode = (data.get("publish_mode") or "api").strip().lower()
+        results = run_daily_photo_job(platforms=platforms, schedule_time=schedule_time, publish_mode=publish_mode)
 
 
 
@@ -97518,7 +98609,8 @@ def api_article_post_history():
 
 
 
-        from POST.daily_photo_poster import load_photo_history
+        _dpp_mod = _import_post_daily_photo_poster()
+        load_photo_history = _dpp_mod.load_photo_history
 
 
 
@@ -99391,6 +100483,49 @@ def api_douyin_duplicates():
         return jsonify({"success": False, "error": str(e), "message": str(e)}), 500
 
 
+@app.route("/api/douyin/cross-channel-duplicates", methods=["GET"])
+def api_douyin_cross_channel_duplicates():
+    """Quét riêng toàn bộ trùng video Douyin CHÉO GIỮA CÁC KÊNH, gộp tất cả các đợt (VD: Kênh A đợt 7 ↔ Kênh B đợt 12)."""
+    try:
+        from collections import defaultdict
+        source = request.args.get("source", "douyin")
+        refresh = request.args.get("refresh", "0") == "1"
+        res = _scan_douyin_duplicates(channel_filter="", scope_filter="cross", force_refresh=refresh, source_filter=source)
+        clusters = res.get("clusters") or []
+
+        # Tổng hợp ma trận cặp kênh bị trùng chéo (không phân biệt đợt)
+        pair_map = defaultdict(lambda: {"cluster_count": 0, "file_count": 0, "reclaimable_mb": 0.0, "batches": set()})
+        for cl in clusters:
+            chs = sorted(set(cl.get("channels") or []))
+            items = cl.get("items") or []
+            for i in range(len(chs)):
+                for j in range(i + 1, len(chs)):
+                    pk = (chs[i], chs[j])
+                    pair_map[pk]["cluster_count"] += 1
+                    pair_map[pk]["file_count"] += len(items)
+                    pair_map[pk]["reclaimable_mb"] = round(pair_map[pk]["reclaimable_mb"] + float(cl.get("reclaimable_mb") or 0), 2)
+                    for it in items:
+                        if it.get("channel") in pk and it.get("batch"):
+                            pair_map[pk]["batches"].add(f"{it['channel']} ({it['batch']})")
+
+        channel_pairs = [
+            {
+                "channel_a": pk[0],
+                "channel_b": pk[1],
+                "cluster_count": info["cluster_count"],
+                "file_count": info["file_count"],
+                "reclaimable_mb": info["reclaimable_mb"],
+                "sample_batches": sorted(info["batches"])[:6],
+            }
+            for pk, info in sorted(pair_map.items(), key=lambda kv: (-kv[1]["cluster_count"], kv[0]))
+        ]
+        res["channel_pairs"] = channel_pairs
+        res["summary"]["cross_pair_count"] = len(channel_pairs)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e), "message": str(e)}), 500
+
+
 @app.route("/api/douyin/delete_duplicates", methods=["POST"])
 def api_douyin_delete_duplicates():
     try:
@@ -99440,6 +100575,858 @@ def api_douyin_preview_video():
         return send_file(abs_p, mimetype="video/mp4", conditional=True)
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 500
+
+
+try:
+    from douyin_auto_downloader import douyin_auto_bp
+    app.register_blueprint(douyin_auto_bp)
+except Exception as _e_dy_auto:
+    print(f"⚠️ Không nạp được douyin_auto_bp: {_e_dy_auto}")
+
+
+def _sync_brands_to_windows_if_mounted(brands_data: dict):
+    try:
+        win_brands = "/Volumes/post1/POST/config/brands.json"
+        if os.path.isdir("/Volumes/post1/POST/config"):
+            safe_json_write(win_brands, brands_data)
+    except Exception:
+        pass
+
+
+def _slugify_brand_key(name: str) -> str:
+    import unicodedata
+    s = str(name or "").strip().replace("đ", "d").replace("Đ", "D")
+    s = unicodedata.normalize("NFKD", s)
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = re.sub(r"[^a-zA-Z0-9]+", "_", s.lower()).strip("_")
+    return s or f"kenh_{int(time.time())}"
+
+
+@app.route("/api/meta/update-all-tokens", methods=["POST"])
+def api_meta_update_all_tokens():
+    """
+    Thay Meta Access Token cho toàn bộ các kênh:
+    - Nếu là User Access Token: gọi Graph API me/accounts lấy Page Access Token vĩnh viễn cho từng page_id + instagram_business_account.
+    - Nếu chọn force_direct hoặc token là System User/Page Token không qua me/accounts: cập nhật trực tiếp hoặc theo page /me.
+    """
+    try:
+        data = request.get_json(silent=True) or {}
+        token = str(data.get("token") or "").strip()
+        sync_instagram = bool(data.get("sync_instagram", True))
+        only_active = bool(data.get("only_active", True))
+        force_direct = bool(data.get("force_direct", False))
+        if not token:
+            return jsonify({"success": False, "message": "Vui lòng nhập Meta Access Token mới!"}), 400
+
+        brands = load_brands()
+        updated_channels = []
+        page_map = {}  # page_id -> {access_token, name, ig_id, ig_username}
+        name_map = {}
+
+        if not force_direct:
+            try:
+                next_url = "https://graph.facebook.com/v19.0/me/accounts"
+                params = {
+                    "fields": "id,name,access_token,instagram_business_account{id,username}",
+                    "limit": 100,
+                    "access_token": token,
+                }
+                for _ in range(5):
+                    r = requests.get(next_url, params=params, timeout=20)
+                    j = r.json() if r.content else {}
+                    if "error" in j:
+                        err_msg = (j.get("error") or {}).get("message") or str(j.get("error"))
+                        # Nếu là Page Token, thử /me?fields=id,name
+                        r_me = requests.get("https://graph.facebook.com/v19.0/me", params={"fields": "id,name", "access_token": token}, timeout=15).json()
+                        if r_me.get("id") and "error" not in r_me:
+                            pid_me = str(r_me["id"])
+                            page_map[pid_me] = {
+                                "id": pid_me,
+                                "name": r_me.get("name") or "",
+                                "access_token": token,
+                            }
+                            break
+                        return jsonify({"success": False, "message": f"Meta Graph API báo lỗi: {err_msg}"}), 400
+                    for pg in (j.get("data") or []):
+                        pid = str(pg.get("id") or "").strip()
+                        ptok = str(pg.get("access_token") or "").strip() or token
+                        if pid:
+                            ig_biz = pg.get("instagram_business_account") or {}
+                            info = {
+                                "id": pid,
+                                "name": str(pg.get("name") or "").strip(),
+                                "access_token": ptok,
+                                "ig_id": str(ig_biz.get("id") or "").strip(),
+                                "ig_username": str(ig_biz.get("username") or "").strip(),
+                            }
+                            page_map[pid] = info
+                            if info["name"]:
+                                name_map[_slugify_brand_key(info["name"])] = info
+                    nxt = ((j.get("paging") or {}).get("next")) or ""
+                    if not nxt:
+                        break
+                    next_url = nxt
+                    params = None
+            except Exception as e_api:
+                return jsonify({"success": False, "message": f"Lỗi gọi Meta Graph API: {e_api}"}), 500
+
+        matched_pids = set()
+        for bk, bcfg in brands.items():
+            if not isinstance(bcfg, dict):
+                continue
+            if only_active and bcfg.get("disabled"):
+                continue
+
+            fb_cfg = bcfg.get("facebook") if isinstance(bcfg.get("facebook"), dict) else {}
+            ig_cfg = bcfg.get("instagram") if isinstance(bcfg.get("instagram"), dict) else {}
+            cur_pid = str(fb_cfg.get("page_id") or "").strip()
+
+            if force_direct:
+                fb_cfg["access_token"] = token
+                bcfg["facebook"] = fb_cfg
+                if sync_instagram and ig_cfg:
+                    ig_cfg["access_token"] = token
+                    bcfg["instagram"] = ig_cfg
+                updated_channels.append({"brand_key": bk, "name": bcfg.get("name", bk), "mode": "direct"})
+                continue
+
+            pg_info = page_map.get(cur_pid) if cur_pid else None
+            if not pg_info:
+                pg_info = name_map.get(_slugify_brand_key(bcfg.get("name") or bk))
+            if pg_info:
+                matched_pids.add(pg_info["id"])
+                fb_cfg["page_id"] = pg_info["id"]
+                fb_cfg["access_token"] = pg_info["access_token"]
+                bcfg["facebook"] = fb_cfg
+                if sync_instagram:
+                    if pg_info.get("ig_id"):
+                        ig_cfg["ig_user_id"] = pg_info["ig_id"]
+                    if pg_info.get("ig_username") and not ig_cfg.get("username"):
+                        ig_cfg["username"] = pg_info["ig_username"]
+                    if ig_cfg or pg_info.get("ig_id"):
+                        ig_cfg["access_token"] = pg_info["access_token"]
+                        bcfg["instagram"] = ig_cfg
+                updated_channels.append({
+                    "brand_key": bk,
+                    "name": bcfg.get("name", bk),
+                    "page_id": pg_info["id"],
+                    "ig_synced": bool(sync_instagram and (ig_cfg or pg_info.get("ig_id"))),
+                })
+
+        if not updated_channels:
+            return jsonify({
+                "success": False,
+                "message": "Không khớp được Fanpage nào trong danh sách kênh từ Token này (hoặc bật 'Ghi trực tiếp cho tất cả kênh' nếu dùng System User Token).",
+                "found_pages": [{"id": v["id"], "name": v["name"]} for v in page_map.values()],
+            }), 400
+
+        save_brands(brands)
+        _sync_brands_to_windows_if_mounted(brands)
+        unmatched_pages = [
+            {"id": v["id"], "name": v["name"], "ig_username": v.get("ig_username", "")}
+            for pid, v in page_map.items() if pid not in matched_pids
+        ]
+        return jsonify({
+            "success": True,
+            "total_updated": len(updated_channels),
+            "updated_channels": updated_channels,
+            "unmatched_pages": unmatched_pages,
+            "message": f"Đã cập nhật Meta Token mới thành công cho {len(updated_channels)} kênh!",
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/channels/manage", methods=["GET"])
+def api_channels_manage_list():
+    try:
+        brands = load_brands()
+        items = []
+        for bk, bcfg in brands.items():
+            if not isinstance(bcfg, dict):
+                continue
+            bname = bcfg.get("name") or bk
+            fb = bcfg.get("facebook") if isinstance(bcfg.get("facebook"), dict) else {}
+            ig = bcfg.get("instagram") if isinstance(bcfg.get("instagram"), dict) else {}
+            th = bcfg.get("threads") if isinstance(bcfg.get("threads"), dict) else {}
+            yt = bcfg.get("youtube") if isinstance(bcfg.get("youtube"), dict) else {}
+            tt = bcfg.get("tiktok") if isinstance(bcfg.get("tiktok"), dict) else {}
+
+            yt_token_rel = str(yt.get("token_file") or f"credentials/youtube_tokens/{bk}.json").strip()
+            yt_token_abs = yt_token_rel if os.path.isabs(yt_token_rel) else os.path.join(POST_DIR, yt_token_rel)
+            cdir = os.path.join(AFFILIATE_ROOT, bname)
+
+            items.append({
+                "brand_key": bk,
+                "name": bname,
+                "disabled": bool(bcfg.get("disabled", False)),
+                "folder_exists": os.path.isdir(cdir),
+                "adspower_id": str(bcfg.get("adspower_id") or ""),
+                "douyin_topic": str(bcfg.get("douyin_topic") or ""),
+                "youtube_tags": list(bcfg.get("youtube_tags") or BRAND_DEFAULT_HASHTAGS.get(bk, [])),
+                "platforms": list(bcfg.get("platforms") or ["youtube", "facebook", "instagram", "threads"]),
+                "facebook": {
+                    "page_id": str(fb.get("page_id") or ""),
+                    "has_token": bool(fb.get("access_token")),
+                },
+                "instagram": {
+                    "ig_user_id": str(ig.get("ig_user_id") or ""),
+                    "username": str(ig.get("username") or ""),
+                    "has_token": bool(ig.get("access_token")),
+                },
+                "threads": {
+                    "user_id": str(th.get("user_id") or ""),
+                    "username": str(th.get("username") or ""),
+                    "has_token": bool(th.get("access_token")),
+                },
+                "youtube": {
+                    "channel_id": str(yt.get("channel_id") or ""),
+                    "handle": str(yt.get("handle") or ""),
+                    "token_file": yt_token_rel,
+                    "has_token": os.path.exists(yt_token_abs),
+                },
+                "tiktok": {
+                    "username": str(tt.get("username") or ""),
+                },
+            })
+        return jsonify({"success": True, "channels": items})
+    except Exception as e:
+        return jsonify({"success": False, "channels": [], "message": str(e)}), 500
+
+
+@app.route("/api/channels/youtube-auth-url", methods=["POST"])
+def api_channels_youtube_auth_url():
+    try:
+        client_secret_file = os.path.join(POST_DIR, "client_secret.json")
+        if not os.path.exists(client_secret_file):
+            client_secret_file = os.path.join(BASE_DIR, "client_secret.json")
+        if not os.path.exists(client_secret_file):
+            return jsonify({"success": False, "message": "Không tìm thấy file client_secret.json"}), 404
+
+        from google_auth_oauthlib.flow import Flow
+        scopes = [
+            "https://www.googleapis.com/auth/youtube.upload",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+            "https://www.googleapis.com/auth/youtube.readonly",
+        ]
+        flow = Flow.from_client_secrets_file(client_secret_file, scopes=scopes, redirect_uri="http://localhost:8080")
+        auth_url, _ = flow.authorization_url(access_type="offline", prompt="select_account consent", include_granted_scopes="true")
+        return jsonify({"success": True, "auth_url": auth_url})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/channels/youtube-exchange-code", methods=["POST"])
+def api_channels_youtube_exchange_code():
+    try:
+        data = request.get_json(silent=True) or {}
+        callback_url = str(data.get("callback_url") or "").strip()
+        brand_key = str(data.get("brand_key") or "").strip()
+        channel_name = str(data.get("channel_name") or "").strip()
+        if not brand_key and channel_name:
+            brand_key = _slugify_brand_key(channel_name)
+        if not brand_key:
+            return jsonify({"success": False, "message": "Vui lòng nhập Tên kênh trước khi xác thực YouTube!"}), 400
+        if not callback_url:
+            return jsonify({"success": False, "message": "Vui lòng dán đường link localhost:8080/?code=... sau khi đăng nhập Google!"}), 400
+
+        parsed = urllib.parse.urlparse(callback_url)
+        qs = urllib.parse.parse_qs(parsed.query)
+        code = (qs.get("code") or [callback_url if callback_url.startswith("4/") else ""])[0]
+        if not code:
+            return jsonify({"success": False, "message": "Không tìm thấy tham số code= trong đường link đã dán!"}), 400
+
+        client_secret_file = os.path.join(POST_DIR, "client_secret.json")
+        if not os.path.exists(client_secret_file):
+            client_secret_file = os.path.join(BASE_DIR, "client_secret.json")
+        if not os.path.exists(client_secret_file):
+            return jsonify({"success": False, "message": "Không tìm thấy client_secret.json"}), 404
+
+        from google_auth_oauthlib.flow import Flow
+        from googleapiclient.discovery import build
+        scopes = [
+            "https://www.googleapis.com/auth/youtube.upload",
+            "https://www.googleapis.com/auth/youtube.force-ssl",
+            "https://www.googleapis.com/auth/youtube.readonly",
+        ]
+        flow = Flow.from_client_secrets_file(client_secret_file, scopes=scopes, redirect_uri="http://localhost:8080")
+        flow.fetch_token(code=code)
+        creds = flow.credentials
+
+        token_dir = os.path.join(POST_DIR, "credentials", "youtube_tokens")
+        os.makedirs(token_dir, exist_ok=True)
+        token_abs = os.path.join(token_dir, f"{brand_key}.json")
+        with open(token_abs, "w", encoding="utf-8") as f:
+            f.write(creds.to_json())
+
+        yt_info = {"channel_id": "", "channel_title": "", "handle": "", "token_file": f"credentials/youtube_tokens/{brand_key}.json"}
+        try:
+            yt = build("youtube", "v3", credentials=creds)
+            resp = yt.channels().list(part="snippet", mine=True).execute()
+            items = resp.get("items") or []
+            if items:
+                sn = items[0].get("snippet") or {}
+                yt_info["channel_id"] = items[0].get("id") or ""
+                yt_info["channel_title"] = sn.get("title") or ""
+                yt_info["handle"] = sn.get("customUrl") or ""
+        except Exception:
+            pass
+
+        # Nếu kênh đã tồn tại trong brands.json thì cập nhật luôn youtube info
+        brands = load_brands()
+        if brand_key in brands and isinstance(brands[brand_key], dict):
+            yt_cfg = brands[brand_key].get("youtube") if isinstance(brands[brand_key].get("youtube"), dict) else {}
+            yt_cfg["token_file"] = yt_info["token_file"]
+            if yt_info["channel_id"]:
+                yt_cfg["channel_id"] = yt_info["channel_id"]
+            if yt_info["channel_title"]:
+                yt_cfg["channel_title"] = yt_info["channel_title"]
+            if yt_info["handle"]:
+                yt_cfg["handle"] = yt_info["handle"]
+            brands[brand_key]["youtube"] = yt_cfg
+            save_brands(brands)
+            _sync_brands_to_windows_if_mounted(brands)
+
+        return jsonify({
+            "success": True,
+            "brand_key": brand_key,
+            **yt_info,
+            "message": f"Đã lưu YouTube OAuth token cho '{yt_info['channel_title'] or brand_key}'!",
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi đổi mã OAuth YouTube: {e}"}), 500
+
+
+@app.route("/api/channels/create", methods=["POST"])
+def api_channels_create():
+    try:
+        data = request.get_json(silent=True) or {}
+        name = str(data.get("name") or "").strip()
+        if not name:
+            return jsonify({"success": False, "message": "Tên kênh không được để trống!"}), 400
+
+        mode = str(data.get("mode") or "create").strip().lower()
+        brand_key = str(data.get("brand_key") or "").strip() or _slugify_brand_key(name)
+        brand_key = re.sub(r"[^a-zA-Z0-9_]", "_", brand_key).strip("_").lower()
+        if not brand_key:
+            return jsonify({"success": False, "message": "Key kênh không hợp lệ!"}), 400
+
+        brands = load_brands()
+        if mode == "create" and brand_key in brands:
+            return jsonify({"success": False, "message": f"Kênh '{brand_key}' đã tồn tại! Hãy dùng tên/key khác hoặc bấm Sửa."}), 400
+
+        existing = dict(brands.get(brand_key) or {}) if mode == "update" else {}
+
+        # Tạo cấu trúc thư mục chuẩn của kênh
+        cdir = os.path.join(AFFILIATE_ROOT, name)
+        os.makedirs(os.path.join(cdir, "Video_douyin"), exist_ok=True)
+        os.makedirs(os.path.join(cdir, "Video_việt_hóa", "video chưa đăng"), exist_ok=True)
+        os.makedirs(os.path.join(cdir, "Video_việt_hóa", "video đã đăng"), exist_ok=True)
+
+        # Hashtags & Douyin topic
+        raw_tags = data.get("youtube_tags")
+        if isinstance(raw_tags, str):
+            tags_list = [re.sub(r"^#+", "", t).strip() for t in re.split(r"[,;\s]+", raw_tags) if t.strip()]
+        elif isinstance(raw_tags, list):
+            tags_list = [re.sub(r"^#+", "", str(t)).strip() for t in raw_tags if str(t).strip()]
+        else:
+            tags_list = list(existing.get("youtube_tags") or ["shorts", "reels", "review"])
+
+        douyin_topic = str(data.get("douyin_topic") or existing.get("douyin_topic") or "").strip()
+        adspower_id = str(data.get("adspower_id") or existing.get("adspower_id") or "").strip()
+
+        platforms = data.get("platforms")
+        if not isinstance(platforms, list) or not platforms:
+            platforms = existing.get("platforms") or ["youtube", "facebook", "instagram", "threads", "tiktok", "pinterest", "zalo"]
+
+        # Facebook
+        fb_old = existing.get("facebook") if isinstance(existing.get("facebook"), dict) else {}
+        fb_page_id = str(data.get("fb_page_id") if "fb_page_id" in data else fb_old.get("page_id") or "").strip()
+        fb_token = str(data.get("fb_access_token") if data.get("fb_access_token") else fb_old.get("access_token") or "").strip()
+        fb_obj = {k: v for k, v in {"page_id": fb_page_id, "access_token": fb_token}.items() if v}
+
+        # Instagram
+        ig_old = existing.get("instagram") if isinstance(existing.get("instagram"), dict) else {}
+        ig_id = str(data.get("ig_user_id") if "ig_user_id" in data else ig_old.get("ig_user_id") or "").strip()
+        ig_user = str(data.get("ig_username") if "ig_username" in data else ig_old.get("username") or "").strip().lstrip("@")
+        ig_token = str(data.get("ig_access_token") if data.get("ig_access_token") else (ig_old.get("access_token") or fb_token)).strip()
+        ig_obj = {k: v for k, v in {"ig_user_id": ig_id, "username": ig_user, "access_token": ig_token}.items() if v}
+
+        # Threads
+        th_old = existing.get("threads") if isinstance(existing.get("threads"), dict) else {}
+        th_id = str(data.get("threads_user_id") if "threads_user_id" in data else th_old.get("user_id") or "").strip()
+        th_user = str(data.get("threads_username") if "threads_username" in data else th_old.get("username") or "").strip().lstrip("@")
+        th_token = str(data.get("threads_access_token") if data.get("threads_access_token") else th_old.get("access_token") or "").strip()
+        th_obj = {k: v for k, v in {"user_id": th_id, "username": th_user, "access_token": th_token}.items() if v}
+
+        # YouTube
+        yt_old = existing.get("youtube") if isinstance(existing.get("youtube"), dict) else {}
+        yt_cid = str(data.get("yt_channel_id") if "yt_channel_id" in data else yt_old.get("channel_id") or "").strip()
+        yt_handle = str(data.get("yt_handle") if "yt_handle" in data else yt_old.get("handle") or "").strip()
+        yt_tok_file = str(yt_old.get("token_file") or f"credentials/youtube_tokens/{brand_key}.json").strip()
+        yt_obj = {"token_file": yt_tok_file}
+        if yt_cid:
+            yt_obj["channel_id"] = yt_cid
+        if yt_handle:
+            yt_obj["handle"] = yt_handle if yt_handle.startswith("@") else f"@{yt_handle}"
+        yt_obj["channel_title"] = name
+
+        # TikTok
+        tt_old = existing.get("tiktok") if isinstance(existing.get("tiktok"), dict) else {}
+        tt_user = str(data.get("tiktok_username") if "tiktok_username" in data else tt_old.get("username") or "").strip().lstrip("@")
+        tt_obj = {"username": tt_user} if tt_user else {}
+
+        new_cfg = dict(existing)
+        new_cfg.update({
+            "name": name,
+            "folder": name,
+            "platforms": platforms,
+            "adspower_id": adspower_id,
+            "douyin_topic": douyin_topic,
+            "youtube_tags": tags_list,
+            "youtube": yt_obj,
+        })
+        new_cfg.pop("disabled", None)
+        if fb_obj:
+            new_cfg["facebook"] = fb_obj
+        if ig_obj:
+            new_cfg["instagram"] = ig_obj
+        if th_obj:
+            new_cfg["threads"] = th_obj
+        if tt_obj:
+            new_cfg["tiktok"] = tt_obj
+
+        brands[brand_key] = new_cfg
+        save_brands(brands)
+        _sync_brands_to_windows_if_mounted(brands)
+
+        if tags_list:
+            BRAND_DEFAULT_HASHTAGS[brand_key] = tags_list
+
+        return jsonify({
+            "success": True,
+            "brand_key": brand_key,
+            "channel": new_cfg,
+            "message": f"Đã {'cập nhật' if mode == 'update' else 'tạo mới'} kênh '{name}' ({brand_key}) và đồng bộ toàn hệ thống!",
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/channels/toggle-disable", methods=["POST"])
+def api_channels_toggle_disable():
+    try:
+        data = request.get_json(silent=True) or {}
+        bk = str(data.get("brand_key") or "").strip()
+        brands = load_brands()
+        if bk not in brands or not isinstance(brands[bk], dict):
+            return jsonify({"success": False, "message": f"Không tìm thấy kênh '{bk}'"}), 404
+        new_disabled = bool(data.get("disabled", not brands[bk].get("disabled", False)))
+        if new_disabled:
+            brands[bk]["disabled"] = True
+        else:
+            brands[bk].pop("disabled", None)
+        save_brands(brands)
+        _sync_brands_to_windows_if_mounted(brands)
+        return jsonify({
+            "success": True,
+            "brand_key": bk,
+            "disabled": new_disabled,
+            "message": f"Đã {'ẩn tạm thời' if new_disabled else 'kích hoạt lại'} kênh '{brands[bk].get('name', bk)}'!",
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/channels/delete", methods=["POST"])
+def api_channels_delete():
+    try:
+        data = request.get_json(silent=True) or {}
+        bk = str(data.get("brand_key") or "").strip()
+        delete_folder = bool(data.get("delete_folder", False))
+        brands = load_brands()
+        if bk not in brands or not isinstance(brands[bk], dict):
+            return jsonify({"success": False, "message": f"Không tìm thấy kênh '{bk}'"}), 404
+        bname = brands[bk].get("name") or bk
+        brands.pop(bk, None)
+        save_brands(brands)
+        _sync_brands_to_windows_if_mounted(brands)
+
+        deleted_dir = False
+        if delete_folder:
+            cdir = os.path.join(AFFILIATE_ROOT, bname)
+            if os.path.isdir(cdir) and os.path.abspath(cdir) != os.path.abspath(AFFILIATE_ROOT):
+                import shutil
+                shutil.rmtree(cdir, ignore_errors=True)
+                deleted_dir = True
+
+        return jsonify({
+            "success": True,
+            "brand_key": bk,
+            "deleted_folder": deleted_dir,
+            "message": f"Đã xóa kênh '{bname}' ({bk}) khỏi hệ thống!",
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/notifications", methods=["GET"])
+def api_list_notifications():
+    try:
+        from notification_history import list_notifications
+        limit = request.args.get("limit", 150, type=int)
+        level = request.args.get("level", "all", type=str)
+        q = request.args.get("q", "", type=str)
+        data = list_notifications(limit=limit, level=level, q=q)
+        return jsonify({"success": True, **data})
+    except Exception as e:
+        return jsonify({"success": False, "items": [], "total": 0, "unread": 0, "error": str(e)}), 500
+
+
+@app.route("/api/notifications/read-all", methods=["POST"])
+def api_mark_all_notifications_read():
+    try:
+        from notification_history import mark_all_read
+        updated = mark_all_read()
+        return jsonify({"success": True, "updated": updated})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/notifications/clear", methods=["POST"])
+def api_clear_notifications():
+    try:
+        from notification_history import clear_notifications
+        deleted = clear_notifications()
+        return jsonify({"success": True, "deleted": deleted})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/notifications/<int:noti_id>", methods=["DELETE"])
+def api_delete_notification(noti_id: int):
+    try:
+        from notification_history import delete_notification
+        ok = delete_notification(noti_id)
+        return jsonify({"success": ok})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/adspower/profiles_map", methods=["GET"])
+def api_adspower_profiles_map():
+    """Trả về bản đồ brand_key / adspower_id -> tên instance (Nick X) & tên kênh để hiển thị hover tooltip."""
+    try:
+        profile_to_inst = {}
+        try:
+            farm_dir = os.path.join(BASE_DIR, "farm_automation")
+            if os.path.exists(farm_dir) and farm_dir not in sys.path:
+                sys.path.insert(0, farm_dir)
+            from open_all_adspower_profiles import INSTANCES
+            for inst in (INSTANCES or []):
+                iname = str(inst.get("name") or "").strip()
+                for pid in (inst.get("profiles") or []):
+                    profile_to_inst[str(pid).strip()] = iname
+        except Exception:
+            pass
+        brands = load_brands()
+        items = {}
+        for bk, bcfg in (brands or {}).items():
+            if not isinstance(bcfg, dict):
+                continue
+            pid = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+            items[bk] = {
+                "brand_key": bk,
+                "brand_name": str(bcfg.get("name") or bk),
+                "adspower_id": pid,
+                "instance_name": profile_to_inst.get(pid, ""),
+            }
+        return jsonify({"success": True, "profiles": items})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/adspower/open_blank_tab", methods=["POST"])
+def api_adspower_open_blank_tab():
+    """Mở 1 tab trống (chrome://newtab) trong profile AdsPower của 1 kênh hoặc TẤT CẢ các kênh (theo tùy chọn Mac / Windows)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        target = str(data.get("target") or "mac").lower().strip()
+        open_all = bool(data.get("open_all", False))
+        brand_key = str(data.get("brand_key") or "").strip()
+        adspower_id_in = str(data.get("adspower_id") or "").strip()
+
+        brands = load_brands()
+        items = []
+        if open_all:
+            seen_pids = set()
+            for bk, bcfg in (brands or {}).items():
+                if not isinstance(bcfg, dict) or bcfg.get("disabled"):
+                    continue
+                pid = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+                if not pid or pid in seen_pids:
+                    continue
+                seen_pids.add(pid)
+                items.append({
+                    "brand_key": bk,
+                    "brand_name": str(bcfg.get("name") or bk),
+                    "adspower_id": pid,
+                    "url": "chrome://newtab",
+                })
+        else:
+            bcfg = brands.get(brand_key, {}) if brand_key else {}
+            pid = adspower_id_in or str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+            bname = str(bcfg.get("name") or brand_key or pid).strip()
+            if not pid:
+                return jsonify({"success": False, "message": f"Kênh '{bname}' chưa được cấu hình AdsPower ID!"}), 400
+            items.append({
+                "brand_key": brand_key,
+                "brand_name": bname,
+                "adspower_id": pid,
+                "url": "chrome://newtab",
+            })
+
+        if not items:
+            return jsonify({"success": False, "message": "Không tìm thấy kênh nào có cấu hình AdsPower ID để mở."}), 400
+
+        from remote_bridge import open_adspower_urls_by_profile, open_adspower_urls_on_windows
+        if target == "windows" and sys.platform != "win32":
+            res = open_adspower_urls_on_windows(items)
+        else:
+            res = open_adspower_urls_by_profile(items)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi mở AdsPower: {str(e)}"}), 500
+
+
+@app.route("/api/adspower/sync_profiles", methods=["POST"])
+def api_adspower_sync_profiles():
+    """Đồng bộ tự động adspower_id vào brands.json theo TÊN PROFILE thực tế trên AdsPower (Mac hoặc Windows)."""
+    import unicodedata
+    import re as _re_sync
+
+    def _norm(s: str) -> str:
+        s = str(s or "").strip().lower()
+        return _re_sync.sub(r"\s+", " ", s)
+
+    def _norm_ascii(s: str) -> str:
+        s = _norm(s).replace("đ", "d")
+        s = unicodedata.normalize("NFKD", s)
+        s = "".join(c for c in s if not unicodedata.combining(c))
+        return _re_sync.sub(r"[^a-z0-9]+", " ", s).strip()
+
+    try:
+        data = request.get_json(silent=True) or {}
+        target = str(data.get("target") or "mac").lower().strip()
+        from remote_bridge import list_live_adspower_profiles, list_live_adspower_profiles_on_windows
+        if target == "windows" and sys.platform != "win32":
+            live_res = list_live_adspower_profiles_on_windows()
+        else:
+            live_res = list_live_adspower_profiles()
+
+        if not live_res or not live_res.get("success"):
+            return jsonify({
+                "success": False,
+                "message": (live_res or {}).get("message") or "Không thể lấy danh sách profile từ AdsPower.",
+            }), 400
+
+        live_profiles = live_res.get("profiles") or []
+        if not live_profiles:
+            return jsonify({
+                "success": False,
+                "message": f"Không tìm thấy profile AdsPower nào đang mở trên {live_res.get('machine') or target}. Hãy mở AdsPower trước rồi bấm đồng bộ lại!",
+            }), 400
+
+        # Index live profiles by normalized name & ascii name
+        by_exact = {}
+        by_ascii = {}
+        for pr in live_profiles:
+            uid = str(pr.get("user_id") or "").strip()
+            pname = str(pr.get("name") or "").strip()
+            if not uid or not pname:
+                continue
+            by_exact[_norm(pname)] = pr
+            ak = _norm_ascii(pname)
+            if ak and ak not in by_ascii:
+                by_ascii[ak] = pr
+
+        brands_file = os.path.join(POST_DIR, "config", "brands.json")
+        with open(brands_file, "r", encoding="utf-8") as f:
+            brands_raw = json.load(f)
+
+        updated = []
+        cleared = []
+        unmatched = []
+        claimed_ids = {}  # user_id -> brand_key
+
+        # Bước 1: Chỉ khớp các kênh ĐANG HOẠT ĐỘNG (disabled != True)
+        for bk, bcfg in brands_raw.items():
+            if not isinstance(bcfg, dict) or bcfg.get("disabled"):
+                continue
+            bname = str(bcfg.get("name") or bk).strip()
+            matched_pr = by_exact.get(_norm(bname)) or by_ascii.get(_norm_ascii(bname))
+            if matched_pr:
+                new_uid = str(matched_pr["user_id"]).strip()
+                old_uid = str(bcfg.get("adspower_id") or "").strip()
+                claimed_ids[new_uid] = bk
+                bcfg["adspower_profile_name"] = str(matched_pr.get("name") or "").strip()
+                bcfg["adspower_instance_name"] = str(matched_pr.get("instance_name") or "").strip()
+                if old_uid != new_uid:
+                    bcfg["adspower_id"] = new_uid
+                    updated.append({
+                        "brand_key": bk,
+                        "brand_name": bname,
+                        "old_id": old_uid,
+                        "new_id": new_uid,
+                        "instance_name": bcfg["adspower_instance_name"],
+                    })
+            else:
+                unmatched.append({"brand_key": bk, "brand_name": bname, "current_id": str(bcfg.get("adspower_id") or "")})
+
+        # Bước 2: Gỡ ID bị trùng khỏi các kênh cũ/disabled hoặc kênh không còn sở hữu ID đó
+        for bk, bcfg in brands_raw.items():
+            if not isinstance(bcfg, dict):
+                continue
+            cur_id = str(bcfg.get("adspower_id") or "").strip()
+            if cur_id and cur_id in claimed_ids and claimed_ids[cur_id] != bk:
+                old_owner_name = str(bcfg.get("name") or bk)
+                new_owner_name = str(brands_raw[claimed_ids[cur_id]].get("name") or claimed_ids[cur_id])
+                bcfg["adspower_id"] = ""
+                cleared.append({
+                    "brand_key": bk,
+                    "brand_name": old_owner_name,
+                    "removed_id": cur_id,
+                    "moved_to": new_owner_name,
+                })
+
+        with open(brands_file, "w", encoding="utf-8") as f:
+            json.dump(brands_raw, f, ensure_ascii=False, indent=2)
+
+        msg_parts = [f"Đã quét {len(live_profiles)} profile từ {live_res.get('machine') or target}."]
+        if updated:
+            msg_parts.append(f"Cập nhật {len(updated)} kênh: " + ", ".join(f"{u['brand_name']} ({u['new_id']})" for u in updated[:6]) + ("..." if len(updated) > 6 else ""))
+        else:
+            msg_parts.append("Tất cả kênh khớp tên đều đã đúng ID.")
+        if cleared:
+            msg_parts.append(f"Đã gỡ ID trùng khỏi {len(cleared)} kênh cũ: " + ", ".join(f"{c['brand_name']}" for c in cleared))
+
+        return jsonify({
+            "success": True,
+            "machine": live_res.get("machine") or target,
+            "total_live_profiles": len(live_profiles),
+            "updated": updated,
+            "cleared": cleared,
+            "unmatched_channels": unmatched,
+            "errors": live_res.get("errors") or [],
+            "message": " | ".join(msg_parts),
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi đồng bộ AdsPower: {str(e)}"}), 500
+
+
+@app.route("/api/adspower/all_known_profiles", methods=["GET"])
+def api_adspower_all_known_profiles():
+    """Liệt kê toàn bộ adspower_id từ INSTANCES + brands.json (hoạt động tốt cả trên gói Free)."""
+    try:
+        profile_to_inst = {}
+        ordered_ids = []
+        try:
+            farm_dir = os.path.join(BASE_DIR, "farm_automation")
+            if os.path.exists(farm_dir) and farm_dir not in sys.path:
+                sys.path.insert(0, farm_dir)
+            from open_all_adspower_profiles import INSTANCES
+            for inst in (INSTANCES or []):
+                iname = str(inst.get("name") or "").strip()
+                for pid in (inst.get("profiles") or []):
+                    pid_s = str(pid).strip()
+                    if pid_s:
+                        profile_to_inst[pid_s] = iname
+                        if pid_s not in ordered_ids:
+                            ordered_ids.append(pid_s)
+        except Exception:
+            pass
+
+        brands = load_brands()
+        owner_map = {}
+        for bk, bcfg in (brands or {}).items():
+            if not isinstance(bcfg, dict):
+                continue
+            pid_s = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+            if pid_s:
+                if pid_s not in ordered_ids:
+                    ordered_ids.append(pid_s)
+                owner_map[pid_s] = {
+                    "brand_key": bk,
+                    "brand_name": str(bcfg.get("name") or bk),
+                    "disabled": bool(bcfg.get("disabled")),
+                }
+
+        profiles = []
+        for pid_s in ordered_ids:
+            ow = owner_map.get(pid_s)
+            profiles.append({
+                "adspower_id": pid_s,
+                "instance_name": profile_to_inst.get(pid_s, ""),
+                "owner_brand_key": ow["brand_key"] if ow else "",
+                "owner_brand_name": ow["brand_name"] if ow else "",
+                "owner_disabled": ow["disabled"] if ow else False,
+            })
+        return jsonify({"success": True, "profiles": profiles})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
+@app.route("/api/adspower/assign_profile", methods=["POST"])
+def api_adspower_assign_profile():
+    """Gán nhanh adspower_id cho 1 kênh và tự gỡ ID đó khỏi kênh cũ bị trùng."""
+    try:
+        data = request.get_json(silent=True) or {}
+        brand_key = str(data.get("brand_key") or "").strip()
+        new_pid = str(data.get("adspower_id") or "").strip()
+        if not brand_key:
+            return jsonify({"success": False, "message": "Thiếu brand_key"}), 400
+
+        brands_file = os.path.join(POST_DIR, "config", "brands.json")
+        with open(brands_file, "r", encoding="utf-8") as f:
+            brands_raw = json.load(f)
+
+        if brand_key not in brands_raw or not isinstance(brands_raw[brand_key], dict):
+            return jsonify({"success": False, "message": f"Không tìm thấy kênh '{brand_key}'"}), 404
+
+        target_name = str(brands_raw[brand_key].get("name") or brand_key)
+        old_pid = str(brands_raw[brand_key].get("adspower_id") or "").strip()
+        cleared = []
+
+        if new_pid:
+            for bk, bcfg in brands_raw.items():
+                if bk == brand_key or not isinstance(bcfg, dict):
+                    continue
+                if str(bcfg.get("adspower_id") or "").strip() == new_pid:
+                    bcfg["adspower_id"] = ""
+                    cleared.append(str(bcfg.get("name") or bk))
+
+        brands_raw[brand_key]["adspower_id"] = new_pid
+        with open(brands_file, "w", encoding="utf-8") as f:
+            json.dump(brands_raw, f, ensure_ascii=False, indent=2)
+
+        if new_pid:
+            msg = f"Đã gán profile '{new_pid}' cho kênh '{target_name}'"
+            if cleared:
+                msg += f" (đã gỡ khỏi: {', '.join(cleared)})"
+        else:
+            msg = f"Đã gỡ profile AdsPower khỏi kênh '{target_name}'"
+
+        return jsonify({
+            "success": True,
+            "brand_key": brand_key,
+            "brand_name": target_name,
+            "old_id": old_pid,
+            "new_id": new_pid,
+            "cleared": cleared,
+            "message": msg,
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi gán profile AdsPower: {str(e)}"}), 500
 
 
 if __name__ == "__main__":

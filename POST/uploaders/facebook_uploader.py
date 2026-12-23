@@ -8,12 +8,14 @@ import requests
 from typing import Optional, Dict, Any, List, Callable
 
 try:
-    from hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+    from hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags, strip_comment_cta_phrases
 except ImportError:
     try:
-        from .hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags
+        from .hashtag_utils import to_clean_hashtag, sanitize_caption_hashtags, strip_comment_cta_phrases
     except ImportError:
         import unicodedata
+        def strip_comment_cta_phrases(text: str) -> str:
+            return text
         def to_clean_hashtag(text: str, keep_case: bool = True) -> str:
             if not text: return ""
             s = re.sub(r'^#+', '', str(text).strip())
@@ -84,75 +86,137 @@ class FacebookReelsUploader:
         file_size = os.path.getsize(video_path)
         self._log(f"[Facebook Reels] 📁 Tệp: {os.path.basename(video_path)} | {file_size / (1024*1024):.2f} MB", log_cb)
 
-        # Bước 1: Start session (Có cơ chế thử lại nếu Meta bận hoặc giới hạn tạm thời)
-        self._log("⏳ [Facebook 1/3] Khởi tạo phiên upload...", log_cb)
+        # Helper khởi tạo phiên upload mới (khi Meta trả về retriable:false / ProcessingFailedError bắt buộc tạo phiên mới!)
         init_url = f"{self.base_url}/{self.page_id}/video_reels"
-        init_res = {}
-        for init_attempt in range(1, 4):
-            try:
-                r = requests.post(init_url, data={"upload_phase": "start", "access_token": self.access_token}, timeout=25)
-                init_res = r.json()
-            except Exception as ie:
-                self.last_error = f"Không thể kết nối API Facebook khởi tạo (lần {init_attempt}): {ie}"
-                self._log(f"⚠️ {self.last_error}", log_cb)
-                time.sleep(4)
-                continue
 
-            if "error" in init_res:
-                err_info = init_res['error']
-                err_code = err_info.get('code')
-                err_msg = err_info.get('message') or str(err_info)
-                if err_code == 4 or "request limit" in err_msg.lower():
-                    self._log(f"⏳ Meta đang giới hạn tạm thời (App request limit), đợi 12s rồi thử lại...", log_cb)
-                    time.sleep(12)
+        def _start_upload_session(label_prefix: str = "⏳ [Facebook 1/3] Khởi tạo phiên upload..."):
+            self._log(label_prefix, log_cb)
+            last_res = {}
+            for init_attempt in range(1, 4):
+                try:
+                    r = requests.post(
+                        init_url,
+                        data={"upload_phase": "start", "access_token": self.access_token},
+                        timeout=25,
+                    )
+                    last_res = r.json()
+                except Exception as ie:
+                    self.last_error = f"Không thể kết nối API Facebook khởi tạo (lần {init_attempt}): {ie}"
+                    self._log(f"⚠️ {self.last_error}", log_cb)
+                    time.sleep(4)
                     continue
-                else:
+
+                if "error" in last_res:
+                    err_info = last_res["error"]
+                    err_code = err_info.get("code")
+                    err_msg = err_info.get("message") or str(err_info)
+                    if err_code == 4 or "request limit" in err_msg.lower():
+                        self._log("⏳ Meta đang giới hạn tạm thời (App request limit), đợi 12s rồi thử lại...", log_cb)
+                        time.sleep(12)
+                        continue
                     self.last_error = f"Lỗi khởi tạo Facebook: {err_msg}"
                     self._log(f"❌ {self.last_error}", log_cb)
-                    return {"success": False, "error": self.last_error}
+                    return None, None, True  # fatal
 
-            if init_res.get("video_id") and init_res.get("upload_url"):
-                break
-            time.sleep(3)
+                if last_res.get("video_id") and last_res.get("upload_url"):
+                    return last_res.get("video_id"), last_res.get("upload_url"), False
+                time.sleep(3)
 
-        video_id = init_res.get("video_id")
-        upload_url = init_res.get("upload_url")
-        if not video_id or not upload_url:
-            self.last_error = f"Facebook không trả về video_id hoặc upload_url: {init_res}"
+            self.last_error = f"Facebook không trả về video_id hoặc upload_url: {last_res}"
             self._log(f"❌ {self.last_error}", log_cb)
+            return None, None, True
+
+        # Bước 1: Start session lần đầu
+        video_id, upload_url, is_fatal = _start_upload_session()
+        if not video_id or not upload_url:
             return {"success": False, "error": self.last_error}
 
-        # Bước 2: Binary transfer (Truyền stream dữ liệu trực tiếp với cơ chế tự động thử lại 3 lần)
+        # Bước 2: Binary transfer (tự tạo phiên mới nếu Meta báo ProcessingFailedError / retriable:false,
+        # và tự động remux -movflags +faststart nếu cần để tránh Meta từ chối cấu trúc MP4)
         self._log("🚀 [Facebook 2/3] Đang tải dữ liệu video lên Meta...", log_cb)
-        headers = {
-            "Authorization": f"OAuth {self.access_token}",
-            "offset": "0",
-            "file_size": str(file_size),
-            "Content-Type": "application/octet-stream"
-        }
         upload_success = False
-        max_retries = 3
-        for attempt in range(1, max_retries + 1):
-            try:
+        max_retries = 4
+        active_video_path = video_path
+        active_file_size = file_size
+        temp_faststart_path = None
+        need_new_session = False
+
+        try:
+            for attempt in range(1, max_retries + 1):
                 if attempt > 1:
-                    self._log(f"🔄 [Facebook 2/3] Đang thử tải lại video lên Meta (Lần {attempt}/{max_retries})...", log_cb)
                     time.sleep(3 * attempt)
+                    # Từ lần 3 trở đi nếu vẫn gặp ProcessingFailedError -> remux nhanh +faststart (không re-encode)
+                    if attempt == 3 and not temp_faststart_path:
+                        try:
+                            import subprocess, tempfile
+                            tmp_fd, tmp_mp4 = tempfile.mkstemp(prefix="fb_reel_faststart_", suffix=".mp4")
+                            os.close(tmp_fd)
+                            self._log("🔧 [Facebook 2/3] Đang chuẩn hóa nhanh cấu trúc MP4 (+faststart) trước khi tải lại...", log_cb)
+                            p_ff = subprocess.run(
+                                ["ffmpeg", "-y", "-i", video_path, "-c", "copy", "-movflags", "+faststart", tmp_mp4],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                timeout=60,
+                            )
+                            if p_ff.returncode == 0 and os.path.exists(tmp_mp4) and os.path.getsize(tmp_mp4) > 10000:
+                                temp_faststart_path = tmp_mp4
+                                active_video_path = tmp_mp4
+                                active_file_size = os.path.getsize(tmp_mp4)
+                                need_new_session = True
+                                self._log(f"  ✅ Đã chuẩn hóa MP4 (+faststart): {active_file_size / (1024*1024):.2f} MB", log_cb)
+                            else:
+                                try:
+                                    os.remove(tmp_mp4)
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
 
-                # Dùng streaming file trực tiếp thay vì nạp toàn bộ file vào RAM để tránh nghẽn socket write buffer
-                with open(video_path, "rb") as f:
-                    upload_res = requests.post(upload_url, headers=headers, data=f, timeout=(30, 600))
+                    if need_new_session:
+                        new_vid, new_u_url, fatal_s = _start_upload_session(
+                            f"🔄 [Facebook 2/3] Meta đã hủy phiên cũ — khởi tạo phiên upload mới (Lần {attempt}/{max_retries})..."
+                        )
+                        if fatal_s or not new_vid or not new_u_url:
+                            return {"success": False, "error": self.last_error}
+                        video_id, upload_url = new_vid, new_u_url
+                        need_new_session = False
+                    else:
+                        self._log(f"🔄 [Facebook 2/3] Đang thử tải lại video lên Meta (Lần {attempt}/{max_retries})...", log_cb)
 
-                if upload_res.status_code in [200, 201]:
-                    upload_success = True
-                    break
-                else:
-                    self.last_error = f"Lỗi khi tải dữ liệu video lên Facebook (HTTP {upload_res.status_code}): {upload_res.text[:150]}"
+                headers = {
+                    "Authorization": f"OAuth {self.access_token}",
+                    "offset": "0",
+                    "file_size": str(active_file_size),
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": str(active_file_size),
+                }
+                try:
+                    with open(active_video_path, "rb") as f:
+                        upload_res = requests.post(upload_url, headers=headers, data=f, timeout=(30, 600))
+
+                    if upload_res.status_code in [200, 201]:
+                        upload_success = True
+                        break
+                    else:
+                        err_txt = (upload_res.text or "")[:220]
+                        self.last_error = f"Lỗi khi tải dữ liệu video lên Facebook (HTTP {upload_res.status_code}): {err_txt}"
+                        self._log(f"⚠️ {self.last_error}", log_cb)
+                        # Khi HTTP 400 / ProcessingFailedError / retriable:false -> phiên cũ đã chết, BẮT BUỘC khởi tạo phiên mới ở lần thử kế tiếp!
+                        if upload_res.status_code == 400 or "ProcessingFailedError" in err_txt or '"retriable":false' in err_txt.replace(" ", ""):
+                            need_new_session = True
+                except Exception as ue:
+                    self.last_error = f"Ngoại lệ khi upload video lên Facebook (lần {attempt}): {ue}"
                     self._log(f"⚠️ {self.last_error}", log_cb)
-            except Exception as ue:
-                self.last_error = f"Ngoại lệ khi upload video lên Facebook (lần {attempt}): {ue}"
-                self._log(f"⚠️ {self.last_error}", log_cb)
-                if attempt == max_retries:
-                    return {"success": False, "error": self.last_error}
+                    # Lỗi kết nối giữa chừng có thể làm server offset lệch -> tạo phiên mới sạch để tránh HTTP 400
+                    need_new_session = True
+                    if attempt == max_retries:
+                        return {"success": False, "error": self.last_error}
+        finally:
+            if temp_faststart_path and os.path.exists(temp_faststart_path):
+                try:
+                    os.remove(temp_faststart_path)
+                except Exception:
+                    pass
 
         if not upload_success:
             return {"success": False, "error": self.last_error}
@@ -194,6 +258,7 @@ class FacebookReelsUploader:
             reel_description = hashtags_str
         else:
             reel_description = "Video mới"
+        reel_description = strip_comment_cta_phrases(reel_description)
         reel_description = sanitize_caption_hashtags(reel_description)
 
         self._log(f"[Facebook Reels] 📝 Caption chuẩn: {reel_description.replace(chr(10), ' ')}", log_cb)

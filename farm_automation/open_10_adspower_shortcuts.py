@@ -65,16 +65,17 @@ if IS_WIN:
 
 def get_mac_running_instances():
     """
-    Trả về tập hợp các chỉ số nick (1..10) hiện đang chạy trên macOS
+    Trả về tập hợp các chỉ số nick (1..N) hiện đang chạy trên macOS
     bằng cách quét danh sách tiến trình ps -ef tìm tham số --user-data-dir
     """
+    max_nicks = max(12, len(INSTANCES))
     running_set = set()
     try:
         res = subprocess.run(["ps", "-ef"], capture_output=True, text=True, errors="ignore")
         output = res.stdout
         for line in output.splitlines():
             if "AdsPower Global" in line and "--user-data-dir=" in line:
-                for idx in range(1, 11):
+                for idx in range(1, max_nicks + 1):
                     target = "adspower_global" if idx == 1 else f"adspower_global_{idx}"
                     if target in line:
                         if idx == 1:
@@ -155,21 +156,60 @@ def bring_all_adspower_windows_to_front_mac():
 # HÀM DÀNH CHO WINDOWS (WIN32)
 # ==============================================================================
 
+def ensure_win_desktop_shortcuts():
+    """Đảm bảo đủ shortcut AdsPower - Nick 1..N (.lnk) trên Desktop Windows."""
+    if not IS_WIN:
+        return
+    try:
+        desktop = os.path.join(os.environ.get("USERPROFILE", ""), "Desktop")
+        exe_path = r"C:\Program Files\AdsPower Global\AdsPower Global.exe"
+        if not desktop or not os.path.exists(exe_path):
+            return
+        missing = []
+        for idx, inst in enumerate(INSTANCES, start=1):
+            name = inst.get("name", f"Nick {idx}")
+            data_dir = inst.get("data_dir", "")
+            lnk_path = os.path.join(desktop, f"AdsPower - {name}.lnk")
+            if not os.path.exists(lnk_path) and data_dir:
+                os.makedirs(data_dir, exist_ok=True)
+                missing.append((lnk_path, data_dir, name))
+        if not missing:
+            return
+        ps_cmds = [
+            "$ws = New-Object -ComObject WScript.Shell;",
+            f"$exe = '{exe_path}';",
+        ]
+        for lnk_path, data_dir, name in missing:
+            lnk_esc = lnk_path.replace("'", "''")
+            dir_esc = data_dir.replace("'", "''")
+            args_str = "" if name == "Nick 1" else f'--user-data-dir="{dir_esc}"'
+            args_esc = args_str.replace("'", "''")
+            ps_cmds.append(
+                f"$s = $ws.CreateShortcut('{lnk_esc}'); $s.TargetPath = $exe; $s.Arguments = '{args_esc}'; "
+                f"$s.WorkingDirectory = 'C:\\Program Files\\AdsPower Global'; $s.IconLocation = $exe + ',0'; $s.Save();"
+            )
+        subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", " ".join(ps_cmds)], capture_output=True, timeout=15)
+    except Exception:
+        pass
+
+
 def create_and_run_interactive_launcher_win():
     """Tạo file batch và chạy qua schtasks /it để hiển thị toàn bộ GUI lên màn hình Windows"""
+    ensure_win_desktop_shortcuts()
+    total_nicks = len(INSTANCES)
     bat_path = os.path.join(AFFILIATE_ROOT, "launch_10_interactive.bat")
     bat_lines = [
         "@echo off",
         "chcp 65001 >nul",
         'cd /d "C:\\Program Files\\AdsPower Global"',
         "echo ===================================================",
-        "echo   KHOI CHAY 10 APP ADSPOWER TREN INTERACTIVE DESKTOP",
+        f"echo   KHOI CHAY {total_nicks} APP ADSPOWER TREN INTERACTIVE DESKTOP",
         "echo ===================================================",
     ]
     for idx, inst in enumerate(INSTANCES, start=1):
         name = inst.get("name", f"Nick {idx}")
         data_dir = inst.get("data_dir", "")
-        bat_lines.append(f"echo [{idx:02d}/10] Dang mo AdsPower - {name}...")
+        bat_lines.append(f"echo [{idx:02d}/{total_nicks}] Dang mo AdsPower - {name}...")
         if data_dir and name != "Nick 1":
             bat_lines.append(f'start "" "AdsPower Global.exe" --user-data-dir="{data_dir}"')
         else:
@@ -233,19 +273,20 @@ def main():
     print()
 
     if IS_MAC:
-        # 1. Kiểm tra trạng thái hiện tại của 10 Nick trên macOS
+        total_nicks = max(12, len(INSTANCES))
+        # 1. Kiểm tra trạng thái hiện tại của các Nick trên macOS
         running_nicks = get_mac_running_instances()
-        print(f"📊 Trạng thái ban đầu: {len(running_nicks)}/10 App AdsPower đang chạy.")
+        print(f"📊 Trạng thái ban đầu: {len(running_nicks)}/{total_nicks} App AdsPower đang chạy.")
         print()
 
         # 2. Lần lượt mở những app chưa chạy
         opened_new = 0
-        for idx in range(1, 11):
+        for idx in range(1, total_nicks + 1):
             nick_name = f"Nick {idx}"
             if idx in running_nicks:
-                print(f"  [{idx:02d}/10] {nick_name}: ℹ️ [ĐÃ CHẠY SẴN] (Bỏ qua)")
+                print(f"  [{idx:02d}/{total_nicks}] {nick_name}: ℹ️ [ĐÃ CHẠY SẴN] (Bỏ qua)")
             else:
-                print(f"  [{idx:02d}/10] {nick_name}: 🚀 Đang khởi chạy...", end=" ", flush=True)
+                print(f"  [{idx:02d}/{total_nicks}] {nick_name}: 🚀 Đang khởi chạy...", end=" ", flush=True)
                 ok, via = launch_mac_adspower_shortcut(idx)
                 if ok:
                     print(f"✅ [ĐÃ GỬI LỆNH MỞ] ({via})")
@@ -260,7 +301,7 @@ def main():
             print(f"⏳ Đã gửi lệnh mở {opened_new} App mới. Đang chờ hệ thống đồng bộ cửa sổ...")
             time.sleep(3.0)
         else:
-            print("ℹ️ Toàn bộ 10 App đã được mở từ trước.")
+            print(f"ℹ️ Toàn bộ {total_nicks} App đã được mở từ trước.")
 
         # 3. Kích hoạt đưa cửa sổ lên màn hình chính
         bring_all_adspower_windows_to_front_mac()
@@ -268,8 +309,8 @@ def main():
         # 4. Kiểm tra tổng kết trạng thái sau khi mở
         final_running = get_mac_running_instances()
         print()
-        print("--- DANH SÁCH CHI TIẾT 10 APP ADSPOWER TRÊN MAC ---")
-        for idx in range(1, 11):
+        print(f"--- DANH SÁCH CHI TIẾT {total_nicks} APP ADSPOWER TRÊN MAC ---")
+        for idx in range(1, total_nicks + 1):
             nick_name = f"Nick {idx}"
             if idx in final_running:
                 # Đọc LocalAPI port nếu có
@@ -280,19 +321,20 @@ def main():
                         port_str = f" | LocalAPI Port: {p}"
                     except Exception:
                         pass
-                print(f"  [{idx:02d}/10] {nick_name}: ✅ [ĐANG CHẠY & SẴN SÀNG]{port_str}")
+                print(f"  [{idx:02d}/{total_nicks}] {nick_name}: ✅ [ĐANG CHẠY & SẴN SÀNG]{port_str}")
             else:
-                print(f"  [{idx:02d}/10] {nick_name}: ⏳ [ĐANG KHỞI ĐỘNG]")
+                print(f"  [{idx:02d}/{total_nicks}] {nick_name}: ⏳ [ĐANG KHỞI ĐỘNG]")
 
         print()
         print("=" * 70)
-        print(f"   🎉 HOÀN TẤT: Hiện có {len(final_running)}/10 App AdsPower đang hoạt động trên macOS!")
+        print(f"   🎉 HOÀN TẤT: Hiện có {len(final_running)}/{total_nicks} App AdsPower đang hoạt động trên macOS!")
         print("   👉 Bạn có thể tương tác trực tiếp với các cửa sổ AdsPower trên màn hình.")
         print("   👉 Để mở các profile trình duyệt nuôi kênh, bấm nút '🌐 Mở Tất Cả Profile'.")
         print("=" * 70)
 
     else:
         # Logic Windows
+        ensure_win_desktop_shortcuts()
         all_ready = True
         for inst in INSTANCES:
             running, _ = is_instance_running(inst)

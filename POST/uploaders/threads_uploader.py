@@ -9,13 +9,15 @@ import requests
 from typing import Optional, Dict, Any, List, Callable
 
 try:
-    from hashtag_utils import sanitize_caption_hashtags
+    from hashtag_utils import sanitize_caption_hashtags, fit_caption_preserving_hashtags
 except ImportError:
     try:
-        from .hashtag_utils import sanitize_caption_hashtags
+        from .hashtag_utils import sanitize_caption_hashtags, fit_caption_preserving_hashtags
     except ImportError:
         def sanitize_caption_hashtags(text: str) -> str:
             return text
+        def fit_caption_preserving_hashtags(text: str, max_len: int) -> str:
+            return text[:max_len]
 
 if sys.platform == "win32":
     try:
@@ -157,7 +159,7 @@ class ThreadsAPIUploader:
 
         clean_caption = sanitize_caption_hashtags(str(caption or "")).strip()
         if len(clean_caption) > THREADS_MAX_CAPTION:
-            clean_caption = clean_caption[:THREADS_MAX_CAPTION - 3] + "..."
+            clean_caption = fit_caption_preserving_hashtags(clean_caption, THREADS_MAX_CAPTION)
 
         self._log(f"[Threads API] 📁 {os.path.basename(video_path)}", log_cb)
 
