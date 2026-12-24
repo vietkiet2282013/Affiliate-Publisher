@@ -89,6 +89,7 @@ FALLBACK_TOPIC_KEYWORDS = {
     "sen_cay_thue": ["宠物好物测评", "养猫必备神器", "养狗好物推荐", "宠物用品开箱"],
     "boc_phot_quang_cao": ["网红产品实测避坑", "智商税测评", "广告产品真假实测", "踩雷测评开箱"],
     "da_chinh": ["男生聊天技巧", "恋爱心理学", "高情商沟通", "男生自我提升"],
+    "tiem_do_cho_meo": ["宠物用品推荐", "养猫好物测评", "养狗必备神器", "猫狗玩具零食开箱"],
 }
 
 BRAND_TOPIC_GUIDANCE = {
@@ -125,6 +126,11 @@ BRAND_TOPIC_GUIDANCE = {
         "Chuyên về TÁN GÁI, PHÁT TRIỂN BẢN THÂN NAM GIỚI, KỸ NĂNG GIAO TIẾP, tâm lý học giao tiếp & tình yêu: "
         "cách nói chuyện thu hút/EQ cao, nâng cấp sự tự tin, phong thái đàn ông, kỹ năng nhắn tin và ứng xử xã hội "
         "(KHÔNG tìm đồ ăn, mỹ phẩm hay gia dụng; ưu tiên video chia sẻ bài học thực tế, dễ nghe)."
+    ),
+    "tiem_do_cho_meo": (
+        "Chuyên về THÚ CƯNG, CHÓ MÈO & ĐỒ DÙNG CHĂM SÓC THÚ CƯNG: phụ kiện chó mèo, nhà cây/nệm ngủ, máy cho ăn/uống nước tự động, "
+        "cát/nhà vệ sinh mèo, đồ chơi, lược chải lông, quần áo, sữa tắm, thức ăn/bánh thưởng chó mèo "
+        "(CHỈ tìm sản phẩm và nội dung liên quan đến thú cưng chó mèo để gắn link affiliate Shopee)."
     ),
 }
 
