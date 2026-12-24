@@ -90,6 +90,8 @@ FALLBACK_TOPIC_KEYWORDS = {
     "boc_phot_quang_cao": ["网红产品实测避坑", "智商税测评", "广告产品真假实测", "踩雷测评开箱"],
     "da_chinh": ["男生聊天技巧", "恋爱心理学", "高情商沟通", "男生自我提升"],
     "tiem_do_cho_meo": ["宠物用品推荐", "养猫好物测评", "养狗必备神器", "猫狗玩具零食开箱"],
+    "cham_soc_toc_that": ["护发好物推荐", "洗发水真实测评", "头皮护理防脱", "头发毛躁改善"],
+    "review_do_van_phong": ["办公桌好物推荐", "上班族实用神器", "文具桌面收纳", "办公室效率装备"],
 }
 
 BRAND_TOPIC_GUIDANCE = {
@@ -131,6 +133,16 @@ BRAND_TOPIC_GUIDANCE = {
         "Chuyên về THÚ CƯNG, CHÓ MÈO & ĐỒ DÙNG CHĂM SÓC THÚ CƯNG: phụ kiện chó mèo, nhà cây/nệm ngủ, máy cho ăn/uống nước tự động, "
         "cát/nhà vệ sinh mèo, đồ chơi, lược chải lông, quần áo, sữa tắm, thức ăn/bánh thưởng chó mèo "
         "(CHỈ tìm sản phẩm và nội dung liên quan đến thú cưng chó mèo để gắn link affiliate Shopee)."
+    ),
+    "cham_soc_toc_that": (
+        "Chuyên review CHĂM SÓC TÓC & DA ĐẦU THẬT: dầu gội, dầu xả, mặt nạ/ủ tóc, tinh dầu dưỡng tóc, xịt mọc tóc, "
+        "tẩy tế bào chết da đầu, máy sấy tóc, máy uốn/duỗi, lược gỡ rối và bí quyết trị gàu/rụng tóc/tóc khô xơ "
+        "(CHỈ tìm sản phẩm & kiến thức chăm sóc tóc để gắn link affiliate Shopee)."
+    ),
+    "review_do_van_phong": (
+        "Chuyên review ĐỒ VĂN PHÒNG & GÓC LÀM VIỆC: phụ kiện bàn làm việc, giá đỡ laptop/màn hình, đèn bàn, "
+        "ghế/đệm tựa lưng công thái học, kệ/hộp sắp xếp văn phòng, sổ bút/văn phòng phẩm, chuột bàn phím và tiện ích cho dân văn phòng "
+        "(ưu tiên sản phẩm thực tế dễ gắn link affiliate Shopee)."
     ),
 }
 
