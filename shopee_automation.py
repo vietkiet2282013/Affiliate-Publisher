@@ -795,6 +795,24 @@ def register_shopee_routes(app):
     def api_auto_search_shopee_product():
         try:
             data = request.get_json(silent=True) or request.json or {}
+            brand_key = (data.get("brand_key") or "").strip()
+            if brand_key:
+                try:
+                    _brands_p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "POST", "config", "brands.json")
+                    if os.path.exists(_brands_p):
+                        with open(_brands_p, "r", encoding="utf-8") as _bf:
+                            _bdata = (json.load(_bf) or {}).get(brand_key) or {}
+                        if _bdata.get("skip_shopee_search"):
+                            return jsonify({
+                                "success": True,
+                                "skipped": True,
+                                "links": [],
+                                "items": [],
+                                "count": 0,
+                                "message": f"Kênh '{brand_key}' đang bật tùy chọn không tìm link Shopee Affiliate.",
+                            })
+                except Exception:
+                    pass
             query = (data.get("query") or "").strip()
             fallback_queries = data.get("fallback_queries") or []
             if not isinstance(fallback_queries, list):

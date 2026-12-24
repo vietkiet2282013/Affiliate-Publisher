@@ -22831,6 +22831,7 @@ def index():
             "platforms": cur_plats,
             "adspower_id": v.get("adspower_id", ""),
             "adspower_platform_profiles": get_brand_adspower_platform_profiles(v),
+            "skip_shopee_search": bool(v.get("skip_shopee_search", False)),
             "default_tags": BRAND_DEFAULT_HASHTAGS.get(k, [])
 
 
@@ -100804,6 +100805,7 @@ def api_channels_manage_list():
                 "folder_exists": os.path.isdir(cdir),
                 "adspower_id": str(bcfg.get("adspower_id") or ""),
                 "adspower_platform_profiles": get_brand_adspower_platform_profiles(bcfg),
+                "skip_shopee_search": bool(bcfg.get("skip_shopee_search", False)),
                 "douyin_topic": str(bcfg.get("douyin_topic") or ""),
                 "youtube_tags": list(bcfg.get("youtube_tags") or BRAND_DEFAULT_HASHTAGS.get(bk, [])),
                 "platforms": list(bcfg.get("platforms") or ["youtube", "facebook", "instagram", "threads"]),
@@ -101185,6 +101187,7 @@ def api_adspower_profiles_map():
                 "instance_name": profile_to_inst.get(pid, ""),
                 "adspower_platform_profiles": pp_map,
                 "platform_instance_names": {p: profile_to_inst.get(pp_pid, "") for p, pp_pid in pp_map.items()},
+                "skip_shopee_search": bool(bcfg.get("skip_shopee_search", False)),
             }
         return jsonify({"success": True, "profiles": items})
     except Exception as e:
@@ -101574,6 +101577,43 @@ def api_adspower_assign_platform_profile():
         })
     except Exception as e:
         return jsonify({"success": False, "message": f"Lỗi gán profile theo nền tảng: {str(e)}"}), 500
+
+
+@app.route("/api/channel/skip_shopee_search", methods=["POST"])
+def api_channel_skip_shopee_search():
+    """Bật/tắt tùy chọn 'Không cần tìm link Shopee Affiliate' cho từng kênh (lưu bền vững trong brands.json)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        brand_key = str(data.get("brand_key") or "").strip()
+        enabled = bool(data.get("enabled", False))
+        if not brand_key:
+            return jsonify({"success": False, "message": "Thiếu brand_key"}), 400
+
+        brands_file = os.path.join(POST_DIR, "config", "brands.json")
+        with brands_lock:
+            with open(brands_file, "r", encoding="utf-8") as f:
+                brands_raw = json.load(f)
+            if brand_key not in brands_raw or not isinstance(brands_raw[brand_key], dict):
+                return jsonify({"success": False, "message": f"Không tìm thấy kênh '{brand_key}'"}), 404
+            brands_raw[brand_key]["skip_shopee_search"] = enabled
+            bname = str(brands_raw[brand_key].get("name") or brand_key)
+            with open(brands_file, "w", encoding="utf-8") as f:
+                json.dump(brands_raw, f, ensure_ascii=False, indent=2)
+
+        msg = (
+            f"Đã BẬT 'Bỏ qua tìm link Shopee Affiliate' cho kênh '{bname}'"
+            if enabled
+            else f"Đã TẮT bỏ qua Shopee — kênh '{bname}' sẽ tự tìm link Shopee Affiliate bình thường"
+        )
+        return jsonify({
+            "success": True,
+            "brand_key": brand_key,
+            "brand_name": bname,
+            "skip_shopee_search": enabled,
+            "message": msg,
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi cập nhật tùy chọn Shopee: {str(e)}"}), 500
 
 
 if __name__ == "__main__":
