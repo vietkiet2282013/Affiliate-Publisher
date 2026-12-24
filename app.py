@@ -5694,30 +5694,40 @@ def save_brands(brands_data: dict):
 
 
 def load_brands():
-
-
-
-
-
-
-
     with brands_lock:
-
-
-
-
-
-
-
         with open(BRANDS_CONFIG_PATH, "r", encoding="utf-8") as f:
-
-
-
-
-
-
-
             return json.load(f)
+
+
+def get_brand_adspower_platform_profiles(brand_cfg: dict) -> dict:
+    """Trả về dict {platform: profile_id} đã chuẩn hóa chữ thường cho 1 kênh."""
+    if not isinstance(brand_cfg, dict):
+        return {}
+    raw = brand_cfg.get("adspower_platform_profiles")
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for k, v in raw.items():
+        ks = str(k or "").lower().strip()
+        vs = str(v or "").strip()
+        if ks and vs:
+            out[ks] = vs
+    return out
+
+
+def resolve_brand_adspower_id(brand_cfg: dict, platform: str = "") -> str:
+    """Ưu tiên adspower_platform_profiles[platform], sau đó fallback về adspower_id mặc định của kênh."""
+    if not isinstance(brand_cfg, dict):
+        return ""
+    plat_map = get_brand_adspower_platform_profiles(brand_cfg)
+    p = str(platform or "").lower().strip()
+    if p:
+        p_alias = "youtube" if p == "youtube_community" else p
+        if p in plat_map:
+            return plat_map[p]
+        if p_alias in plat_map:
+            return plat_map[p_alias]
+    return str(brand_cfg.get("adspower_id") or brand_cfg.get("adspower_profile_id") or "").strip()
 
 
 
@@ -22820,6 +22830,7 @@ def index():
 
             "platforms": cur_plats,
             "adspower_id": v.get("adspower_id", ""),
+            "adspower_platform_profiles": get_brand_adspower_platform_profiles(v),
             "default_tags": BRAND_DEFAULT_HASHTAGS.get(k, [])
 
 
@@ -23480,7 +23491,7 @@ def _run_instagram_adspower_upload(
             task["logs"].append(f"  ❌ Ngoại lệ Instagram Chrome Mac: {_ecm}")
             return
 
-    adspower_id = b_data.get("adspower_id")
+    adspower_id = resolve_brand_adspower_id(b_data, "instagram")
     if not adspower_id:
         results["Instagram"] = "Thất bại: Kênh chưa cấu hình adspower_id"
         failed_platforms.append("instagram")
@@ -23510,6 +23521,7 @@ def _run_instagram_adspower_upload(
                 is_manual=False,
                 tiktok_as_draft=False,
                 schedule_time=None,
+                platform_adspower_ids=get_brand_adspower_platform_profiles(b_data),
             )
             if "instagram" in (res_win.get("successful_platforms") or []):
                 results["Instagram"] = (res_win.get("results") or {}).get("Instagram") or "Đã đăng qua AdsPower Windows (Instagram Reels)"
@@ -32122,6 +32134,7 @@ def _execute_upload_task(task_id, params):
                 schedule_time=schedule_time if is_scheduled else None,
                 caption_map=win_caption_map,
                 title_map={"youtube": win_yt_title},
+                platform_adspower_ids=get_brand_adspower_platform_profiles(b_data),
             )
             results.update(win_res.get("results") or {})
             for _sp in (win_res.get("successful_platforms") or []):
@@ -32238,7 +32251,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-        adspower_id = brands.get(brand_key, {}).get("adspower_id")
+        adspower_id = resolve_brand_adspower_id(brands.get(brand_key, {}), "tiktok")
 
 
 
@@ -32725,7 +32738,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-        adspower_id = brands.get(brand_key, {}).get("adspower_id")
+        adspower_id = resolve_brand_adspower_id(brands.get(brand_key, {}), "zalo")
 
 
 
@@ -33165,7 +33178,7 @@ def _execute_upload_task(task_id, params):
         task["current_platform"] = "pinterest"
         task["progress_detail"] = "📌 Đang đăng video & gắn liên kết lên Pinterest..."
         task_log("📌 [Pinterest] Đang kết nối AdsPower, tải video & gắn link ở ô Liên kết...")
-        pin_ads_id = brands.get(brand_key, {}).get("adspower_id")
+        pin_ads_id = resolve_brand_adspower_id(brands.get(brand_key, {}), "pinterest")
         pin_brand_name = brands.get(brand_key, {}).get("name", brand_key)
         pin_link = _resolve_pinterest_task_link(
             products=products,
@@ -33408,7 +33421,7 @@ def _execute_upload_task(task_id, params):
         if fb_mode == "adspower":
             task["logs"].append("🚀 [Facebook] Đang đăng video qua trình duyệt AdsPower...")
             task["progress_detail"] = "Facebook Reels (AdsPower)"
-            adspower_id = b_data.get("adspower_id")
+            adspower_id = resolve_brand_adspower_id(b_data, "facebook")
             if not adspower_id:
                 results["Facebook"] = "Thất bại: Kênh chưa cấu hình adspower_id"
                 failed_platforms.append("facebook")
@@ -34855,7 +34868,7 @@ def _execute_upload_task(task_id, params):
         if yt_mode == "adspower":
             task["logs"].append("🚀 [YouTube] Đang đăng video qua trình duyệt AdsPower...")
             task["progress_detail"] = "YouTube Shorts (AdsPower)"
-            adspower_id = b_data.get("adspower_id")
+            adspower_id = resolve_brand_adspower_id(b_data, "youtube")
             if not adspower_id:
                 results["YouTube"] = "Thất bại: Kênh chưa cấu hình adspower_id"
                 failed_platforms.append("youtube")
@@ -37584,7 +37597,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-                adspower_id = b_data.get("adspower_id")
+                adspower_id = resolve_brand_adspower_id(b_data, "threads")
 
 
 
@@ -39860,6 +39873,7 @@ def _execute_upload_task(task_id, params):
                             "successful_platforms": [],
                             "failed_platforms": [],
                             "created_at": datetime.now().strftime("%H:%M:%S"),
+                            "created_date": datetime.now().strftime("%d/%m/%Y"),
                             "timestamp": datetime.now().isoformat(),
                             "video_name": os.path.basename(_r_params.get("video_path", "")),
                             "platforms": list(_fails),
@@ -40723,6 +40737,7 @@ def run_manual_adspower_task(task_id, params):
         brands = load_brands()
         b_info = brands.get(brand_key, {})
         profile_id = b_info.get("adspower_id")
+        platform_profile_map = get_brand_adspower_platform_profiles(b_info)
         adspower_target = (params.get("adspower_target") or "mac").lower().strip()
         ig_caption_man, ig_cmts_man = apply_ig_reels_link_mode(caption, (comments_map or {}).get("instagram") or [])
         manual_comments_map = dict(comments_map or {})
@@ -40826,6 +40841,7 @@ def run_manual_adspower_task(task_id, params):
                 schedule_time=None,
                 caption_map=manual_caption_map,
                 title_map=manual_title_map,
+                platform_adspower_ids=platform_profile_map,
             )
             merged_res = dict(local_ig_results)
             merged_res.update(win_res.get("results") or {})
@@ -40852,20 +40868,45 @@ def run_manual_adspower_task(task_id, params):
         else:
             from adspower_manual_poster import AdsPowerManualPoster
             poster = AdsPowerManualPoster()
-            res_manual = poster.post_all(
-                profile_id=profile_id,
-                video_path=video_path,
-                title=title,
-                caption=caption,
-                platforms=remaining_platforms,
-                comments_map=manual_comments_map,
-                privacy=privacy,
-                expected_username=b_info.get("instagram", {}).get("username"),
-                progress_cb=progress_callback,
-                tags=manual_combined_tags,
-                title_map=manual_title_map,
-                caption_map=manual_caption_map,
-            )
+            # Nhóm nền tảng theo profile_id riêng (nếu kênh cấu hình adspower_platform_profiles)
+            _mac_groups = {}
+            for _mp in remaining_platforms:
+                _mp_pid = resolve_brand_adspower_id(b_info, _mp) or profile_id or ""
+                _mac_groups.setdefault(_mp_pid, []).append(_mp)
+            _all_mac_succ = []
+            _all_mac_fail_errs = {}
+            _last_mac_res = {"success": True, "platforms": []}
+            for _g_pid, _g_plats in _mac_groups.items():
+                if task_id in cancelled_tasks or task.get("status") == "CANCELLED":
+                    break
+                if len(_mac_groups) > 1:
+                    task["logs"].append(f"🎯 [AdsPower Mac] Profile '{_g_pid}' cho: {', '.join(_g_plats).upper()}")
+                res_manual = poster.post_all(
+                    profile_id=_g_pid,
+                    video_path=video_path,
+                    title=title,
+                    caption=caption,
+                    platforms=_g_plats,
+                    comments_map=manual_comments_map,
+                    privacy=privacy,
+                    expected_username=b_info.get("instagram", {}).get("username"),
+                    progress_cb=progress_callback,
+                    tags=manual_combined_tags,
+                    title_map=manual_title_map,
+                    caption_map=manual_caption_map,
+                )
+                _last_mac_res = res_manual if isinstance(res_manual, dict) else {"success": True, "platforms": list(_g_plats)}
+                if isinstance(res_manual, dict) and not res_manual.get("success", True):
+                    _all_mac_succ.extend(res_manual.get("platforms") or [])
+                    _all_mac_fail_errs.update(res_manual.get("failed_errors") or {p: (res_manual.get("message") or "Lỗi AdsPower") for p in _g_plats if p not in (res_manual.get("platforms") or [])})
+                else:
+                    _all_mac_succ.extend(_g_plats)
+            res_manual = {
+                "success": len(_all_mac_fail_errs) == 0,
+                "platforms": list(dict.fromkeys(_all_mac_succ)),
+                "failed_errors": _all_mac_fail_errs,
+                "message": "; ".join(f"{k}: {v}" for k, v in _all_mac_fail_errs.items()) if _all_mac_fail_errs else (_last_mac_res.get("message") or ""),
+            }
             task["progress"] = 100
             if task_id in cancelled_tasks or task.get("status") == "CANCELLED":
                 _all_mp2 = list(dict.fromkeys(task.get("platforms") or platforms or []))
@@ -100762,6 +100803,7 @@ def api_channels_manage_list():
                 "disabled": bool(bcfg.get("disabled", False)),
                 "folder_exists": os.path.isdir(cdir),
                 "adspower_id": str(bcfg.get("adspower_id") or ""),
+                "adspower_platform_profiles": get_brand_adspower_platform_profiles(bcfg),
                 "douyin_topic": str(bcfg.get("douyin_topic") or ""),
                 "youtube_tags": list(bcfg.get("youtube_tags") or BRAND_DEFAULT_HASHTAGS.get(bk, [])),
                 "platforms": list(bcfg.get("platforms") or ["youtube", "facebook", "instagram", "threads"]),
@@ -101135,11 +101177,14 @@ def api_adspower_profiles_map():
             if not isinstance(bcfg, dict):
                 continue
             pid = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+            pp_map = get_brand_adspower_platform_profiles(bcfg)
             items[bk] = {
                 "brand_key": bk,
                 "brand_name": str(bcfg.get("name") or bk),
                 "adspower_id": pid,
                 "instance_name": profile_to_inst.get(pid, ""),
+                "adspower_platform_profiles": pp_map,
+                "platform_instance_names": {p: profile_to_inst.get(pp_pid, "") for p, pp_pid in pp_map.items()},
             }
         return jsonify({"success": True, "profiles": items})
     except Exception as e:
@@ -101154,6 +101199,7 @@ def api_adspower_open_blank_tab():
         target = str(data.get("target") or "mac").lower().strip()
         open_all = bool(data.get("open_all", False))
         brand_key = str(data.get("brand_key") or "").strip()
+        platform_in = str(data.get("platform") or "").lower().strip()
         adspower_id_in = str(data.get("adspower_id") or "").strip()
 
         brands = load_brands()
@@ -101163,19 +101209,26 @@ def api_adspower_open_blank_tab():
             for bk, bcfg in (brands or {}).items():
                 if not isinstance(bcfg, dict) or bcfg.get("disabled"):
                     continue
-                pid = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
-                if not pid or pid in seen_pids:
-                    continue
-                seen_pids.add(pid)
-                items.append({
-                    "brand_key": bk,
-                    "brand_name": str(bcfg.get("name") or bk),
-                    "adspower_id": pid,
-                    "url": "chrome://newtab",
-                })
+                cand_pids = []
+                def_pid = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+                if def_pid:
+                    cand_pids.append(def_pid)
+                for _pp_pid in get_brand_adspower_platform_profiles(bcfg).values():
+                    if _pp_pid not in cand_pids:
+                        cand_pids.append(_pp_pid)
+                for pid in cand_pids:
+                    if not pid or pid in seen_pids:
+                        continue
+                    seen_pids.add(pid)
+                    items.append({
+                        "brand_key": bk,
+                        "brand_name": str(bcfg.get("name") or bk),
+                        "adspower_id": pid,
+                        "url": "chrome://newtab",
+                    })
         else:
             bcfg = brands.get(brand_key, {}) if brand_key else {}
-            pid = adspower_id_in or str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
+            pid = adspower_id_in or resolve_brand_adspower_id(bcfg, platform_in)
             bname = str(bcfg.get("name") or brand_key or pid).strip()
             if not pid:
                 return jsonify({"success": False, "message": f"Kênh '{bname}' chưa được cấu hình AdsPower ID!"}), 400
@@ -101347,29 +101400,48 @@ def api_adspower_all_known_profiles():
             pass
 
         brands = load_brands()
-        owner_map = {}
+        owners_by_pid = {}
         for bk, bcfg in (brands or {}).items():
             if not isinstance(bcfg, dict):
                 continue
+            bname = str(bcfg.get("name") or bk)
+            bdis = bool(bcfg.get("disabled"))
             pid_s = str(bcfg.get("adspower_id") or bcfg.get("adspower_profile_id") or "").strip()
             if pid_s:
                 if pid_s not in ordered_ids:
                     ordered_ids.append(pid_s)
-                owner_map[pid_s] = {
+                owners_by_pid.setdefault(pid_s, []).append({
                     "brand_key": bk,
-                    "brand_name": str(bcfg.get("name") or bk),
-                    "disabled": bool(bcfg.get("disabled")),
-                }
+                    "brand_name": bname,
+                    "disabled": bdis,
+                    "platforms": [],
+                })
+            pp_map = get_brand_adspower_platform_profiles(bcfg)
+            for _pl, _pp_pid in pp_map.items():
+                if _pp_pid not in ordered_ids:
+                    ordered_ids.append(_pp_pid)
+                _existing_ow = next((o for o in owners_by_pid.get(_pp_pid, []) if o["brand_key"] == bk), None)
+                if _existing_ow:
+                    _existing_ow["platforms"].append(_pl)
+                else:
+                    owners_by_pid.setdefault(_pp_pid, []).append({
+                        "brand_key": bk,
+                        "brand_name": bname,
+                        "disabled": bdis,
+                        "platforms": [_pl],
+                    })
 
         profiles = []
         for pid_s in ordered_ids:
-            ow = owner_map.get(pid_s)
+            ows = owners_by_pid.get(pid_s) or []
+            ow = ows[0] if ows else None
             profiles.append({
                 "adspower_id": pid_s,
                 "instance_name": profile_to_inst.get(pid_s, ""),
                 "owner_brand_key": ow["brand_key"] if ow else "",
                 "owner_brand_name": ow["brand_name"] if ow else "",
                 "owner_disabled": ow["disabled"] if ow else False,
+                "owners": ows,
             })
         return jsonify({"success": True, "profiles": profiles})
     except Exception as e:
@@ -101378,11 +101450,12 @@ def api_adspower_all_known_profiles():
 
 @app.route("/api/adspower/assign_profile", methods=["POST"])
 def api_adspower_assign_profile():
-    """Gán nhanh adspower_id cho 1 kênh và tự gỡ ID đó khỏi kênh cũ bị trùng."""
+    """Gán nhanh adspower_id mặc định cho 1 kênh. Cho phép dùng chung profile nếu truyền allow_shared=True."""
     try:
         data = request.get_json(silent=True) or {}
         brand_key = str(data.get("brand_key") or "").strip()
         new_pid = str(data.get("adspower_id") or "").strip()
+        allow_shared = bool(data.get("allow_shared", False))
         if not brand_key:
             return jsonify({"success": False, "message": "Thiếu brand_key"}), 400
 
@@ -101397,11 +101470,16 @@ def api_adspower_assign_profile():
         old_pid = str(brands_raw[brand_key].get("adspower_id") or "").strip()
         cleared = []
 
-        if new_pid:
+        if new_pid and not allow_shared:
             for bk, bcfg in brands_raw.items():
                 if bk == brand_key or not isinstance(bcfg, dict):
                     continue
                 if str(bcfg.get("adspower_id") or "").strip() == new_pid:
+                    # Nếu 2 kênh dùng các nền tảng hoàn toàn không trùng nhau thì giữ nguyên cho phép dùng chung
+                    my_plats = set(str(p).lower() for p in (brands_raw[brand_key].get("platforms") or []))
+                    other_plats = set(str(p).lower() for p in (bcfg.get("platforms") or []))
+                    if my_plats and other_plats and not (my_plats & other_plats):
+                        continue
                     bcfg["adspower_id"] = ""
                     cleared.append(str(bcfg.get("name") or bk))
 
@@ -101427,6 +101505,75 @@ def api_adspower_assign_profile():
         })
     except Exception as e:
         return jsonify({"success": False, "message": f"Lỗi gán profile AdsPower: {str(e)}"}), 500
+
+
+@app.route("/api/adspower/assign_platform_profile", methods=["POST"])
+def api_adspower_assign_platform_profile():
+    """Gán profile AdsPower riêng cho từng nền tảng của 1 kênh (adspower_id='' để xóa override và dùng mặc định của kênh)."""
+    try:
+        data = request.get_json(silent=True) or {}
+        brand_key = str(data.get("brand_key") or "").strip()
+        platform = str(data.get("platform") or "").lower().strip()
+        new_pid = str(data.get("adspower_id") or "").strip()
+        overrides = data.get("overrides")  # Cho phép lưu hàng loạt dict {platform: pid}
+
+        if not brand_key:
+            return jsonify({"success": False, "message": "Thiếu brand_key"}), 400
+
+        brands_file = os.path.join(POST_DIR, "config", "brands.json")
+        with brands_lock:
+            with open(brands_file, "r", encoding="utf-8") as f:
+                brands_raw = json.load(f)
+
+            if brand_key not in brands_raw or not isinstance(brands_raw[brand_key], dict):
+                return jsonify({"success": False, "message": f"Không tìm thấy kênh '{brand_key}'"}), 404
+
+            bcfg = brands_raw[brand_key]
+            target_name = str(bcfg.get("name") or brand_key)
+            pp_map = get_brand_adspower_platform_profiles(bcfg)
+
+            if isinstance(overrides, dict):
+                new_pp_map = {}
+                for k, v in overrides.items():
+                    ks = str(k or "").lower().strip()
+                    vs = str(v or "").strip()
+                    if ks and vs:
+                        new_pp_map[ks] = vs
+                pp_map = new_pp_map
+            else:
+                if not platform:
+                    return jsonify({"success": False, "message": "Thiếu platform"}), 400
+                if new_pid:
+                    pp_map[platform] = new_pid
+                else:
+                    pp_map.pop(platform, None)
+
+            if pp_map:
+                bcfg["adspower_platform_profiles"] = pp_map
+            else:
+                bcfg.pop("adspower_platform_profiles", None)
+
+            with open(brands_file, "w", encoding="utf-8") as f:
+                json.dump(brands_raw, f, ensure_ascii=False, indent=2)
+
+        msg = (
+            f"Đã lưu cấu hình Profile AdsPower theo nền tảng cho kênh '{target_name}'!"
+            if isinstance(overrides, dict)
+            else (
+                f"Đã gán {platform.upper()} của '{target_name}' → Profile '{new_pid}'"
+                if new_pid
+                else f"Đã đặt {platform.upper()} của '{target_name}' về dùng profile mặc định của kênh"
+            )
+        )
+        return jsonify({
+            "success": True,
+            "brand_key": brand_key,
+            "brand_name": target_name,
+            "adspower_platform_profiles": pp_map,
+            "message": msg,
+        })
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi gán profile theo nền tảng: {str(e)}"}), 500
 
 
 if __name__ == "__main__":

@@ -2,77 +2,152 @@
   "noi_that_dung_that": [
     "facebook",
     "threads",
+    "instagram",
+    "tiktok",
     "zalo"
   ],
   "dung_roi_moi_noi": [
-    "youtube",
     "facebook",
     "threads",
+    "instagram",
+    "tiktok",
     "zalo"
   ],
   "tu_do_mua_moi": [
     "youtube",
     "facebook",
-    "threads"
+    "threads",
+    "instagram"
   ],
   "cham_cong_nghe": [
     "youtube",
     "facebook",
-    "threads"
+    "threads",
+    "instagram"
   ],
   "goc_tap_luyen": [
     "youtube",
     "facebook",
-    "threads"
+    "threads",
+    "instagram"
   ],
   "cham_da_tiet_kiem": [
     "youtube",
     "facebook",
-    "threads"
+    "threads",
+    "instagram"
   ],
   "quan_ao_gia_hoi": [
     "youtube",
     "facebook",
-    "threads"
+    "threads",
+    "instagram"
   ],
   "yeu_da_hon_bo": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
   ],
   "che_that_khen_that": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
   ],
   "tiem_an_vat_la": [
-    "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "pinterest"
   ],
   "me_do_an_vat": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
   ],
   "cam_nang_me_bim": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
   ],
   "khua_me_cong_nghe": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
   ],
   "khua_nay_hay_an": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
   ],
   "review_that_viec_that": [
-    "youtube",
-    "facebook",
-    "instagram",
-    "threads",
-    "tiktok",
     "zalo"
   ],
   "boc_phot_my_pham": [
     "youtube",
-    "facebook"
+    "facebook",
+    "threads",
+    "instagram"
+  ],
+  "hoc_cach_dep_trai": [
+    "youtube",
+    "facebook",
+    "threads",
+    "instagram"
+  ],
+  "chua_lanh_cai_chuong": [
+    "youtube",
+    "facebook",
+    "threads",
+    "instagram"
+  ],
+  "dung_tin_quang_cao": [
+    "facebook",
+    "threads",
+    "instagram",
+    "pinterest"
+  ],
+  "tram_sac_tam_hon": [
+    "facebook",
+    "threads",
+    "instagram",
+    "pinterest"
+  ],
+  "setup_phong_xinh": [
+    "youtube",
+    "facebook",
+    "threads",
+    "instagram"
+  ],
+  "o_chuot_5_0": [
+    "youtube"
+  ],
+  "tu_do_khong_day": [
+    "youtube"
+  ],
+  "luong_bay_theo_gio": [
+    "youtube"
+  ],
+  "doi_thi_an_thoi": [
+    "youtube"
+  ],
+  "hup_tron_the_gioi": [
+    "youtube"
+  ],
+  "boc_phot_quang_cao": [
+    "youtube"
+  ],
+  "hoi_luoi_viec_nha": [
+    "youtube"
+  ],
+  "sen_cay_thue": [
+    "youtube"
+  ],
+  "da_chinh": [
+    "youtube"
   ]
 }

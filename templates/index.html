@@ -103506,9 +103506,12 @@
               <button type="button" class="btn-ch-adspower" id="btn_ch_adspower_{{ b.key }}" data-brand-key="{{ b.key }}" data-adspower-id="{{ b.adspower_id or '' }}" onclick="event.stopPropagation(); openSingleChannelAdsPower('{{ b.key }}', '{{ b.name }}', '{{ b.adspower_id or '' }}', this)" title="Profile ID: {{ b.adspower_id or 'Chưa cấu hình' }} | Tên: {{ b.name }}" style="background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;">
                 <span>🌐</span> <span id="btn_ch_adspower_text_{{ b.key }}">mở adspower</span>
               </button>
-              <select class="sel-ch-adspower" id="sel_ch_adspower_{{ b.key }}" data-brand-key="{{ b.key }}" data-current-id="{{ b.adspower_id or '' }}" onclick="event.stopPropagation();" onchange="event.stopPropagation(); assignChannelAdsPowerProfile('{{ b.key }}', '{{ b.name }}', this)" title="Chọn / đổi nhanh Profile AdsPower cho kênh này (tự gỡ ID khỏi kênh cũ nếu trùng)" style="background:rgba(15,23,42,0.88);border:1px solid rgba(139,92,246,0.45);color:#ddd6fe;border-radius:7px;padding:4px 6px;font-size:11px;font-weight:600;max-width:130px;cursor:pointer;">
+              <select class="sel-ch-adspower" id="sel_ch_adspower_{{ b.key }}" data-brand-key="{{ b.key }}" data-current-id="{{ b.adspower_id or '' }}" onclick="event.stopPropagation();" onchange="event.stopPropagation(); assignChannelAdsPowerProfile('{{ b.key }}', '{{ b.name }}', this)" title="Chọn / đổi nhanh Profile AdsPower mặc định cho kênh này" style="background:rgba(15,23,42,0.88);border:1px solid rgba(139,92,246,0.45);color:#ddd6fe;border-radius:7px;padding:4px 6px;font-size:11px;font-weight:600;max-width:130px;cursor:pointer;">
                 <option value="{{ b.adspower_id or '' }}">{{ b.adspower_id or '— Chọn ID —' }}</option>
               </select>
+              <button type="button" class="btn-ch-adspower-plat" id="btn_ch_adspower_plat_{{ b.key }}" data-brand-key="{{ b.key }}" onclick="event.stopPropagation(); openAdsPowerPlatformModal('{{ b.key }}', '{{ b.name }}')" title="Chọn Profile AdsPower riêng cho từng nền tảng (VD: YouTube dùng profile này, Facebook dùng profile khác)" style="background:rgba(99,102,241,0.18);border:1px solid rgba(139,92,246,0.45);color:#c4b5fd;border-radius:7px;padding:4px 7px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;">
+                <span>⚙️</span> <span id="btn_ch_adspower_plat_cnt_{{ b.key }}">{% if b.adspower_platform_profiles %}{{ b.adspower_platform_profiles|length }} NT{% else %}Theo NT{% endif %}</span>
+              </button>
 
               <button type="button" class="btn-ch-gdrive" id="btn_ch_gdrive_{{ b.key }}" onclick="event.stopPropagation(); uploadLatestVideoToDrive('{{ b.key }}', '{{ b.name }}', this)" title="Upload thư mục video vừa mới đăng gần nhất của kênh này lên Google Drive (Affiliate)" style="background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:11.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:4px;">
                 <span>☁️</span> <span id="btn_ch_gdrive_text_{{ b.key }}">Up Drive</span>
@@ -193965,7 +193968,24 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
 
 
 
-          const dKey = t.created_date || todayStr;
+          // Helper: lấy created_date đúng -- nếu thiếu thì parse từ timestamp
+          if (typeof _getTaskDateKey === 'undefined') {
+            window._getTaskDateKey = function(t) {
+              if (t.created_date) return t.created_date;
+              if (t.timestamp) {
+                try {
+                  const d = new Date(t.timestamp);
+                  if (!isNaN(d.getTime())) {
+                    const dd = String(d.getDate()).padStart(2, '0');
+                    const mm = String(d.getMonth() + 1).padStart(2, '0');
+                    return dd + '/' + mm + '/' + d.getFullYear();
+                  }
+                } catch(e) {}
+              }
+              return todayStr;
+            };
+          }
+          const dKey = _getTaskDateKey(t);
 
 
 
@@ -195291,7 +195311,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
           const allDateGroups = [];
           const allDateGroupsMap = {};
           for (const t of filteredHistoryTasks) {
-            const dKey = t.created_date || todayStr;
+            const dKey = _getTaskDateKey(t);
             if (!allDateGroupsMap[dKey]) {
               const grp = { date: dKey, tasks: [] };
               allDateGroupsMap[dKey] = grp;
@@ -195325,7 +195345,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
             const pagedTasks = (numPageSize > 0) ? filteredHistoryTasks.slice(startHistIdx, endHistIdx) : filteredHistoryTasks;
             const pagedDateGroupsMap = {};
             for (const t of pagedTasks) {
-              const dKey = t.created_date || todayStr;
+              const dKey = _getTaskDateKey(t);
               if (!pagedDateGroupsMap[dKey]) {
                 const grp = { date: dKey, tasks: [] };
                 pagedDateGroupsMap[dKey] = grp;
@@ -292094,6 +292114,28 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
     } catch (e) {}
   }
 </script>
+  <!-- Modal chọn Profile AdsPower riêng theo từng nền tảng -->
+  <div id="adspowerPlatformModal" style="display:none;position:fixed;inset:0;background:rgba(2,6,23,0.78);backdrop-filter:blur(6px);z-index:99995;align-items:center;justify-content:center;padding:16px;" onclick="if(event.target===this) closeAdsPowerPlatformModal()">
+    <div style="width:100%;max-width:560px;background:#0f172a;border:1px solid rgba(139,92,246,0.45);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,0.6);overflow:hidden;color:#e2e8f0;font-family:inherit;">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;background:linear-gradient(135deg,rgba(79,70,229,0.28),rgba(124,58,237,0.18));border-bottom:1px solid rgba(139,92,246,0.25);">
+        <div>
+          <div style="font-size:15px;font-weight:800;color:#f5f3ff;">⚙️ Profile AdsPower theo từng nền tảng</div>
+          <div id="adspowerPlatModalSubtitle" style="font-size:12px;color:#c4b5fd;margin-top:2px;"></div>
+        </div>
+        <button type="button" onclick="closeAdsPowerPlatformModal()" style="background:rgba(255,255,255,0.08);border:none;color:#cbd5e1;width:30px;height:30px;border-radius:8px;cursor:pointer;font-size:16px;">✕</button>
+      </div>
+      <div style="padding:16px 20px;max-height:65vh;overflow-y:auto;">
+        <div style="font-size:11.5px;color:#94a3b8;line-height:1.5;margin-bottom:12px;padding:10px 12px;background:rgba(30,41,59,0.65);border-radius:10px;border:1px solid rgba(148,163,184,0.18);">
+          💡 Chọn profile AdsPower riêng cho từng nền tảng. Để <b>"— Dùng mặc định của kênh —"</b> nếu muốn dùng profile chung của kênh. Hai kênh có thể dùng chung 1 profile nếu khác nền tảng (VD: <b>Dùng Rồi Mới Nói</b> đăng FB/Threads/IG/TikTok/Zalo, <b>Đá Chính</b> đăng YouTube trên cùng <code>k1gue5tx</code>).
+        </div>
+        <div id="adspowerPlatRows" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:10px;padding:14px 20px;border-top:1px solid rgba(148,163,184,0.16);background:rgba(2,6,23,0.4);">
+        <button type="button" onclick="closeAdsPowerPlatformModal()" style="background:rgba(148,163,184,0.16);border:1px solid rgba(148,163,184,0.3);color:#e2e8f0;padding:8px 16px;border-radius:9px;font-size:12.5px;font-weight:700;cursor:pointer;">Đóng</button>
+        <button type="button" id="btnSaveAdsPowerPlat" onclick="saveAdsPowerPlatformOverrides()" style="background:linear-gradient(135deg,#4f46e5,#7c3aed);border:none;color:#fff;padding:8px 18px;border-radius:9px;font-size:12.5px;font-weight:700;cursor:pointer;">💾 Lưu cấu hình</button>
+      </div>
+    </div>
+  </div>
 </body>
 
 
@@ -292690,19 +292732,61 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
     } catch (e) {}
   }
 
+  window._adspowerProfilesMap = window._adspowerProfilesMap || {};
+  window._adspowerKnownProfiles = window._adspowerKnownProfiles || [];
+  window._activeAdsPowerPlatBrandKey = '';
+
+  const _ADSPOWER_PLAT_LIST = [
+    { key: 'youtube', label: '🔴 YouTube Shorts' },
+    { key: 'facebook', label: '🔵 Facebook Reels' },
+    { key: 'threads', label: '⚫ Threads' },
+    { key: 'instagram', label: '🟣 Instagram Reels' },
+    { key: 'tiktok', label: '🎵 TikTok Studio' },
+    { key: 'zalo', label: '💬 Zalo Video' },
+    { key: 'pinterest', label: '📌 Pinterest' },
+  ];
+
   async function enrichAdsPowerButtonTooltips() {
     try {
       const res = await fetch('/api/adspower/profiles_map');
       const d = await res.json();
       if (!d || !d.success || !d.profiles) return;
+      window._adspowerProfilesMap = d.profiles;
       Object.values(d.profiles).forEach(info => {
         const btn = document.getElementById('btn_ch_adspower_' + info.brand_key);
-        if (!btn) return;
-        const pid = info.adspower_id || '';
-        btn.setAttribute('data-adspower-id', pid);
-        const nm = info.brand_name || info.brand_key;
-        const inst = info.instance_name ? ` (${info.instance_name})` : '';
-        btn.title = `Profile ID: ${pid || 'Chưa cấu hình'} | Tên: ${nm}${inst}`;
+        const ppMap = info.adspower_platform_profiles || {};
+        const ppEntries = Object.entries(ppMap);
+        if (btn) {
+          const pid = info.adspower_id || '';
+          btn.setAttribute('data-adspower-id', pid);
+          const nm = info.brand_name || info.brand_key;
+          const inst = info.instance_name ? ` (${info.instance_name})` : '';
+          let tip = `Profile mặc định: ${pid || 'Chưa cấu hình'} | Tên: ${nm}${inst}`;
+          if (ppEntries.length > 0) {
+            const pLines = ppEntries.map(([pk, pv]) => {
+              const pi = (info.platform_instance_names || {})[pk] || '';
+              return `${pk.toUpperCase()}: ${pv}${pi ? ' (' + pi + ')' : ''}`;
+            });
+            tip += `\nProfile riêng theo nền tảng:\n- ` + pLines.join('\n- ');
+          }
+          btn.title = tip;
+        }
+        const cntEl = document.getElementById('btn_ch_adspower_plat_cnt_' + info.brand_key);
+        const platBtn = document.getElementById('btn_ch_adspower_plat_' + info.brand_key);
+        if (cntEl) cntEl.textContent = ppEntries.length > 0 ? `${ppEntries.length} NT` : 'Theo NT';
+        if (platBtn) {
+          if (ppEntries.length > 0) {
+            platBtn.style.background = 'linear-gradient(135deg,rgba(79,70,229,0.55),rgba(124,58,237,0.55))';
+            platBtn.style.borderColor = 'rgba(167,139,250,0.85)';
+            platBtn.style.color = '#f5f3ff';
+            platBtn.title = 'Đã chỉ định riêng: ' + ppEntries.map(([k, v]) => `${k.toUpperCase()}→${v}`).join(', ');
+          } else {
+            platBtn.style.background = 'rgba(99,102,241,0.18)';
+            platBtn.style.borderColor = 'rgba(139,92,246,0.45)';
+            platBtn.style.color = '#c4b5fd';
+            platBtn.title = 'Chọn Profile AdsPower riêng cho từng nền tảng';
+          }
+        }
       });
     } catch (e) {}
   }
@@ -292812,6 +292896,7 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
       const d = await res.json();
       if (!d || !d.success || !Array.isArray(d.profiles)) return;
       const profiles = d.profiles;
+      window._adspowerKnownProfiles = profiles;
       document.querySelectorAll('.sel-ch-adspower').forEach(sel => {
         const bk = sel.getAttribute('data-brand-key') || '';
         const btn = document.getElementById('btn_ch_adspower_' + bk);
@@ -292821,9 +292906,16 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
           const isCur = p.adspower_id === curId;
           const instTag = p.instance_name ? ` [${p.instance_name}]` : '';
           let ownerTag = '';
-          if (p.owner_brand_key && p.owner_brand_key !== bk) {
-            ownerTag = p.owner_disabled ? ` · cũ: ${p.owner_brand_name} (tắt)` : ` · đang dùng: ${p.owner_brand_name}`;
-          } else if (p.owner_brand_key === bk) {
+          const ows = Array.isArray(p.owners) && p.owners.length ? p.owners : (p.owner_brand_key ? [{ brand_key: p.owner_brand_key, brand_name: p.owner_brand_name, disabled: p.owner_disabled, platforms: [] }] : []);
+          const otherOws = ows.filter(o => o.brand_key !== bk);
+          const selfOw = ows.find(o => o.brand_key === bk);
+          if (otherOws.length > 0) {
+            const desc = otherOws.map(o => {
+              const pTag = (o.platforms && o.platforms.length) ? ` (${o.platforms.join('/')})` : '';
+              return o.disabled ? `${o.brand_name}${pTag} tắt` : `${o.brand_name}${pTag}`;
+            }).join(', ');
+            ownerTag = selfOw ? ` · ✓ + ${desc}` : ` · dùng: ${desc}`;
+          } else if (selfOw) {
             ownerTag = ` · ✓`;
           } else {
             ownerTag = ` · trống`;
@@ -292835,6 +292927,94 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
         sel.setAttribute('data-current-id', curId);
       });
     } catch (e) {}
+  }
+
+  async function openAdsPowerPlatformModal(brandKey, brandName) {
+    window._activeAdsPowerPlatBrandKey = brandKey;
+    const modal = document.getElementById('adspowerPlatformModal');
+    const sub = document.getElementById('adspowerPlatModalSubtitle');
+    const rowsEl = document.getElementById('adspowerPlatRows');
+    if (!modal || !rowsEl) return;
+    if (!window._adspowerKnownProfiles || !window._adspowerKnownProfiles.length) {
+      await loadAllAdsPowerProfileDropdowns();
+    }
+    if (!window._adspowerProfilesMap || !window._adspowerProfilesMap[brandKey]) {
+      await enrichAdsPowerButtonTooltips();
+    }
+    const info = (window._adspowerProfilesMap || {})[brandKey] || {};
+    const defPid = info.adspower_id || '';
+    const ppMap = info.adspower_platform_profiles || {};
+    if (sub) {
+      sub.textContent = `Kênh: ${brandName || info.brand_name || brandKey}  |  Mặc định: ${defPid || 'Chưa gán'}`;
+    }
+    const profiles = window._adspowerKnownProfiles || [];
+    let html = '';
+    _ADSPOWER_PLAT_LIST.forEach(pl => {
+      const curPid = ppMap[pl.key] || '';
+      let opts = `<option value="">— Dùng mặc định của kênh (${_escHtmlSimple(defPid || 'chưa gán')}) —</option>`;
+      profiles.forEach(p => {
+        const instTag = p.instance_name ? ` [${p.instance_name}]` : '';
+        const ows = Array.isArray(p.owners) ? p.owners : [];
+        const owDesc = ows.length
+          ? ' · ' + ows.map(o => `${o.brand_name}${(o.platforms && o.platforms.length) ? ' [' + o.platforms.join('/') + ']' : ''}`).join(', ')
+          : ' · trống';
+        const lbl = `${p.adspower_id}${instTag}${owDesc}`;
+        opts += `<option value="${_escHtmlSimple(p.adspower_id)}" ${curPid === p.adspower_id ? 'selected' : ''}>${_escHtmlSimple(lbl)}</option>`;
+      });
+      // Đảm bảo nếu curPid chưa có trong danh sách thì vẫn hiển thị
+      if (curPid && !profiles.some(p => p.adspower_id === curPid)) {
+        opts += `<option value="${_escHtmlSimple(curPid)}" selected>${_escHtmlSimple(curPid)} (tùy chỉnh)</option>`;
+      }
+      html += `
+        <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:rgba(30,41,59,0.55);border:1px solid ${curPid ? 'rgba(139,92,246,0.55)' : 'rgba(148,163,184,0.16)'};border-radius:10px;">
+          <div style="width:145px;flex-shrink:0;font-size:12.5px;font-weight:700;color:#e2e8f0;">${pl.label}</div>
+          <select class="sel-adspower-plat-row" data-platform="${pl.key}" style="flex:1;min-width:0;background:rgba(15,23,42,0.92);border:1px solid rgba(139,92,246,0.4);color:#ddd6fe;border-radius:8px;padding:6px 8px;font-size:12px;font-weight:600;cursor:pointer;">
+            ${opts}
+          </select>
+        </div>`;
+    });
+    rowsEl.innerHTML = html;
+    modal.style.display = 'flex';
+  }
+
+  function closeAdsPowerPlatformModal() {
+    const modal = document.getElementById('adspowerPlatformModal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  async function saveAdsPowerPlatformOverrides() {
+    const brandKey = window._activeAdsPowerPlatBrandKey;
+    if (!brandKey) return;
+    const overrides = {};
+    document.querySelectorAll('#adspowerPlatRows .sel-adspower-plat-row').forEach(sel => {
+      const p = sel.getAttribute('data-platform') || '';
+      const v = (sel.value || '').trim();
+      if (p && v) overrides[p] = v;
+    });
+    const btn = document.getElementById('btnSaveAdsPowerPlat');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Đang lưu...'; }
+    try {
+      const res = await fetch('/api/adspower/assign_platform_profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brand_key: brandKey, overrides })
+      });
+      const d = await res.json();
+      if (d && d.success) {
+        await enrichAdsPowerButtonTooltips();
+        await loadAllAdsPowerProfileDropdowns();
+        closeAdsPowerPlatformModal();
+        if (typeof showToast === 'function') showToast(`✅ ${d.message}`, 'success');
+      } else {
+        const msg = (d && d.message) ? d.message : 'Lỗi lưu cấu hình profile theo nền tảng';
+        if (typeof showToast === 'function') showToast(`❌ ${msg}`, 'error');
+        else alert(`❌ ${msg}`);
+      }
+    } catch (err) {
+      if (typeof showToast === 'function') showToast(`❌ Lỗi kết nối: ${err}`, 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '💾 Lưu cấu hình'; }
+    }
   }
 
   function _escHtmlSimple(s) {

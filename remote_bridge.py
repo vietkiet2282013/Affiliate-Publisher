@@ -305,10 +305,12 @@ def execute_adspower_platforms_on_windows(
     caption_map: Optional[Dict[str, str]] = None,
     title_map: Optional[Dict[str, str]] = None,
     extra_media_paths: Optional[List[str]] = None,
+    platform_adspower_ids: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Gui cac nen tang dung AdsPower sang Windows AdsPower Worker de chay,
     dong bo log thoi gian thuc ve Mac va tra ve {results, successful_platforms, failed_platforms}.
+    Ho tro gan profile AdsPower RIENG cho tung nen tang qua platform_adspower_ids.
     """
     def log(msg: str):
         task["logs"].append(str(msg))
@@ -316,7 +318,104 @@ def execute_adspower_platforms_on_windows(
     if not win_platforms:
         return {"results": {}, "successful_platforms": [], "failed_platforms": []}
 
-    log(f"🪟 [AdsPower Windows] Đang kết nối máy Windows ({WINDOWS_IP}:{WINDOWS_PORT}) cho: {', '.join(win_platforms).upper()}...")
+    # Nhom cac nen tang theo AdsPower Profile ID (ho tro chi dinh profile rieng cho tung nen tang)
+    _plat_pid_map = {
+        str(k or "").lower().strip(): str(v or "").strip()
+        for k, v in (platform_adspower_ids or {}).items()
+        if str(k or "").strip() and str(v or "").strip()
+    }
+    _grouped_by_pid = OrderedDict()
+    for _wp in win_platforms:
+        _wp_low = str(_wp or "").lower().strip()
+        _wp_alias = "youtube" if _wp_low == "youtube_community" else _wp_low
+        _resolved_pid = _plat_pid_map.get(_wp_low) or _plat_pid_map.get(_wp_alias) or str(adspower_id or "").strip()
+        _grouped_by_pid.setdefault(_resolved_pid, []).append(_wp)
+
+    if len(_grouped_by_pid) > 1:
+        _summary_txt = ", ".join(
+            f"{'/'.join(ps).upper()} → {pid or 'CHƯA GÁN'}" for pid, ps in _grouped_by_pid.items()
+        )
+        log(f"🔀 [AdsPower Windows] Kênh '{brand_name}' dùng {len(_grouped_by_pid)} profile riêng theo nền tảng: {_summary_txt}")
+        merged_results: Dict[str, Any] = {}
+        merged_succ: List[str] = []
+        merged_fail: List[str] = []
+        any_cancelled = False
+        remaining_items = list(_grouped_by_pid.items())
+        for idx_g, (_g_pid, _g_plats) in enumerate(remaining_items):
+            if task_id in cancelled_tasks:
+                any_cancelled = True
+                for _, _rest_ps in remaining_items[idx_g:]:
+                    for _rp in _rest_ps:
+                        if _rp not in merged_succ and _rp not in merged_fail:
+                            merged_fail.append(_rp)
+                            merged_results[_rp.capitalize()] = "Đã hủy giữa chừng bởi người dùng"
+                break
+            if not _g_pid:
+                _err_np = f"Chưa cấu hình AdsPower Profile ID cho nền tảng: {', '.join(_g_plats)}"
+                log(f"❌ {_err_np}")
+                for _rp in _g_plats:
+                    merged_results[_rp.capitalize()] = f"Thất bại: {_err_np}"
+                    if _rp not in merged_fail:
+                        merged_fail.append(_rp)
+                continue
+            log(f"🎯 [AdsPower Windows] Nhóm profile '{_g_pid}' cho: {', '.join(_g_plats).upper()}")
+            _sub_res = execute_adspower_platforms_on_windows(
+                task_id=task_id,
+                task=task,
+                cancelled_tasks=cancelled_tasks,
+                brand_key=brand_key,
+                brand_name=brand_name,
+                adspower_id=_g_pid,
+                mac_video_path=mac_video_path,
+                title=title,
+                caption=caption,
+                win_platforms=_g_plats,
+                comments_map=comments_map,
+                expected_usernames=expected_usernames,
+                youtube_tags=youtube_tags,
+                privacy=privacy,
+                is_manual=is_manual,
+                tiktok_as_draft=tiktok_as_draft,
+                schedule_time=schedule_time,
+                caption_map=caption_map,
+                title_map=title_map,
+                extra_media_paths=extra_media_paths,
+                platform_adspower_ids=None,
+            )
+            merged_results.update(_sub_res.get("results") or {})
+            for _sp in (_sub_res.get("successful_platforms") or []):
+                if _sp not in merged_succ:
+                    merged_succ.append(_sp)
+            for _fp in (_sub_res.get("failed_platforms") or []):
+                if _fp not in merged_fail and _fp not in merged_succ:
+                    merged_fail.append(_fp)
+            if _sub_res.get("cancelled"):
+                any_cancelled = True
+                for _, _rest_ps in remaining_items[idx_g + 1:]:
+                    for _rp in _rest_ps:
+                        if _rp not in merged_succ and _rp not in merged_fail:
+                            merged_fail.append(_rp)
+                            merged_results[_rp.capitalize()] = "Đã hủy giữa chừng bởi người dùng"
+                break
+        return {
+            "cancelled": any_cancelled,
+            "results": merged_results,
+            "successful_platforms": merged_succ,
+            "failed_platforms": merged_fail,
+        }
+
+    if _grouped_by_pid:
+        adspower_id = next(iter(_grouped_by_pid.keys())) or adspower_id
+    if not str(adspower_id or "").strip():
+        _err_empty = f"Kênh '{brand_name}' chưa cấu hình AdsPower Profile ID cho: {', '.join(win_platforms)}"
+        log(f"❌ {_err_empty}")
+        return {
+            "results": {p.capitalize(): f"Thất bại: {_err_empty}" for p in win_platforms},
+            "successful_platforms": [],
+            "failed_platforms": list(win_platforms),
+        }
+
+    log(f"🪟 [AdsPower Windows] Đang kết nối máy Windows ({WINDOWS_IP}:{WINDOWS_PORT}) cho: {', '.join(win_platforms).upper()} (Profile: {adspower_id})...")
 
     # 1. Ping kiem tra Windows Worker
     win_status = check_windows_connection(timeout=2.5)

@@ -1478,6 +1478,7 @@ def publish_daily_photo_post(
         # ═══════════════════════════════════════════════════════════════════════
         else:
             adspower_id = brand_cfg.get("adspower_id") or ""
+            adspower_platform_profiles = brand_cfg.get("adspower_platform_profiles") or {}
             yt_handles = {
                 "noi_that_dung_that": "@noithatdungthat-ntdt",
                 "dung_roi_moi_noi": "@dungroi_moinoi",
@@ -1511,7 +1512,11 @@ def publish_daily_photo_post(
             if prod_link and prod_link not in yt_caption_full:
                 yt_caption_full = f"{yt_caption_full}\n\n👉 {prod_link}"
 
-            if not adspower_id:
+            has_any_ads_pid = bool(adspower_id) or any(
+                bool(adspower_platform_profiles.get(p))
+                for p in platforms
+            )
+            if not has_any_ads_pid:
                 for p in platforms:
                     platform_results[p] = {"success": False, "message": f"Kênh {brand_name} chưa cấu hình adspower_id."}
             else:
@@ -1560,6 +1565,7 @@ def publish_daily_photo_post(
                     schedule_time=schedule_time,
                     caption_map=caption_map,
                     extra_media_paths=photo_files,
+                    platform_adspower_ids=adspower_platform_profiles,
                 )
                 succ_set = set(win_res.get("successful_platforms") or [])
                 res_map = win_res.get("results") or {}

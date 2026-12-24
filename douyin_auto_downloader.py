@@ -88,6 +88,7 @@ FALLBACK_TOPIC_KEYWORDS = {
     "hoi_luoi_viec_nha": ["懒人家务神器", "家居清洁好物测评", "实用小家电开箱", "厨房实用神器"],
     "sen_cay_thue": ["宠物好物测评", "养猫必备神器", "养狗好物推荐", "宠物用品开箱"],
     "boc_phot_quang_cao": ["网红产品实测避坑", "智商税测评", "广告产品真假实测", "踩雷测评开箱"],
+    "da_chinh": ["男生聊天技巧", "恋爱心理学", "高情商沟通", "男生自我提升"],
 }
 
 BRAND_TOPIC_GUIDANCE = {
@@ -119,6 +120,11 @@ BRAND_TOPIC_GUIDANCE = {
     "boc_phot_quang_cao": (
         "Chuyên BÓC PHỐT, kiểm chứng & test thực tế các sản phẩm chạy quảng cáo trên mạng (đồ hot TikTok/Douyin, "
         "đồ gia dụng, làm đẹp, tiện ích...) xem có đúng như quảng cáo không — phải là sản phẩm cụ thể có thể gắn link affiliate."
+    ),
+    "da_chinh": (
+        "Chuyên về TÁN GÁI, PHÁT TRIỂN BẢN THÂN NAM GIỚI, KỸ NĂNG GIAO TIẾP, tâm lý học giao tiếp & tình yêu: "
+        "cách nói chuyện thu hút/EQ cao, nâng cấp sự tự tin, phong thái đàn ông, kỹ năng nhắn tin và ứng xử xã hội "
+        "(KHÔNG tìm đồ ăn, mỹ phẩm hay gia dụng; ưu tiên video chia sẻ bài học thực tế, dễ nghe)."
     ),
 }
 
