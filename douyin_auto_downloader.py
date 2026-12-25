@@ -1611,7 +1611,8 @@ def _run_download_via_mac_live_chrome(
                 _handle_completed_future(fut, meta)
             pending = []
     finally:
-        if not captcha_hit and _JOB_QUEUE.empty():
+        # Luôn đóng đúng tab Douyin của kênh vừa tải xong (trừ khi gặp CAPTCHA để người dùng xác minh)
+        if not captcha_hit:
             chrome.close_if_idle()
 
     return downloaded_now, captcha_hit, captcha_reason
