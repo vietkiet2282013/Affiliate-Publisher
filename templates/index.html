@@ -180335,6 +180335,7 @@ ${origRowHtml}
 
 
       const incompleteChannels = [];
+      const skippedNoPlatChannels = [];
 
 
 
@@ -180615,6 +180616,12 @@ ${origRowHtml}
 
 
         const platforms = Array.from(new Set(Array.from(document.querySelectorAll(`input[name=\"plat_${brandKey}\"]:checked`)).map(c => c.value)));
+
+        if (platforms.length === 0) {
+          skippedNoPlatChannels.push(b.name);
+          console.log(`[Batch Upload] Bỏ qua kênh '${b.name}' vì không tích chọn nền tảng nào.`);
+          continue;
+        }
 
 
 
@@ -181090,7 +181097,7 @@ ${origRowHtml}
 
 
 
-          platforms: platforms.length > 0 ? platforms : ["youtube", "facebook", "instagram", "threads"],
+          platforms: platforms,
 
 
 
@@ -181221,6 +181228,12 @@ ${origRowHtml}
 
 
 
+
+      if (skippedNoPlatChannels.length > 0) {
+        const skipMsg = `⏭️ Bỏ qua ${skippedNoPlatChannels.length} kênh chưa tích chọn nền tảng: ${skippedNoPlatChannels.join(', ')}`;
+        if (typeof showToast === 'function') showToast(skipMsg, 'info');
+        console.log('[Batch Upload]', skipMsg);
+      }
 
       if (incompleteChannels.length > 0 && jobs.length === 0) {
 

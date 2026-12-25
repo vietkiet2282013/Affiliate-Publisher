@@ -41453,7 +41453,16 @@ def start_upload():
 
 
 
-        platforms = data.get("platforms", ["youtube", "facebook", "instagram", "threads"])
+        if "platforms" in data:
+            platforms = data.get("platforms") if isinstance(data.get("platforms"), list) else []
+            if not platforms:
+                return jsonify({
+                    "success": False,
+                    "skipped": True,
+                    "message": "Chưa tích chọn nền tảng nào để đăng — đã bỏ qua kênh này.",
+                }), 400
+        else:
+            platforms = ["youtube", "facebook", "instagram", "threads"]
 
 
 
