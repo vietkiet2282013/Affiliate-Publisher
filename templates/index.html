@@ -189078,6 +189078,18 @@ ${origRowHtml}
           await sleepWithAbort(400);
         };
 
+        const notifiedSteps = new Set();
+        const notifyFullAutoStep = (stepKey, title, body, sound = "Glass") => {
+          const k = `${myRunId}_${stepKey}`;
+          if (notifiedSteps.has(k)) return;
+          notifiedSteps.add(k);
+          fetch("/api/notify_desktop", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title, body, sound }),
+          }).catch(() => {});
+        };
+
         if (stopAtStep === 1) {
           pauseFullAutoAtStep(1, { activeKeys: activeBrands.map(b => b.key) }, `Đã quét video sẵn sàng cho ${activeBrands.length} kênh — tạm dừng trước Bước 1 (Gemini Gen).`);
         }
@@ -189097,6 +189109,7 @@ ${origRowHtml}
             }
           }));
           pauseFullAutoAtStep(2, { activeKeys: activeBrands.map(b => b.key) }, `Đã chạy xong Bước 1 (Gemini Gen) cho ${completedGenCount}/${totalChannels} kênh — tạm dừng trước Bước 2 (Tìm Shopee).`);
+          notifyFullAutoStep("step1", "✅ Xong Bước 1: Gemini Gen", `Đã hoàn tất ${completedGenCount}/${totalChannels} kênh (tạm dừng trước Bước 2).`);
         }
         window._fullAutoSkipBatchGen = skipBatchInStep2;
         const channelPipelinePromises = activeBrands.map(async (b, idx) => {
@@ -189111,12 +189124,22 @@ ${origRowHtml}
             }
             completedGenCount++;
             setFullAutoStep(1, `⚡ '${b.name}' đã Gen AI xong (${completedGenCount}/${totalChannels}) ➔ Đẩy ngay sang bước Tìm Shopee & Batch!`);
+            if (completedGenCount >= channelsToGenSet.size && channelsToGenSet.size > 0) {
+              notifyFullAutoStep("step1", "✅ Xong Bước 1: Gemini Gen", `Đã Gen AI xong cho ${completedGenCount}/${channelsToGenSet.size} kênh!`);
+            }
           }
           checkFullAutoAborted(myRunId);
           await runWithShopeeBrowserLock(() => processChannelShopeeAndBatch(b));
         });
         await Promise.all(channelPipelinePromises);
         window._fullAutoSkipBatchGen = false;
+        notifyFullAutoStep(
+          "step2_3",
+          stopAtStep === 3 ? "✅ Xong Bước 2: Tìm Shopee" : "✅ Xong Bước 2 & 3: Tìm Shopee + Tạo Batch",
+          stopAtStep === 3
+            ? `Đã tìm xong Shopee cho ${activeBrands.length} kênh (tạm dừng trước Bước 3).`
+            : `Đã hoàn tất Tìm Shopee & Tạo Batch cho ${completedShopeeCount}/${totalChannels} kênh!`
+        );
         if (stopAtStep === 3) {
           pauseFullAutoAtStep(3, { activeKeys: activeBrands.map(b => b.key) }, `Đã hoàn tất Bước 1 & Bước 2 (Gemini Gen + Tìm Shopee) cho ${activeBrands.length} kênh — tạm dừng trước Bước 3 (Tạo Batch Kênh).`);
         }
@@ -189219,6 +189242,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
         masterFilePath = masterData.file_path;
         batchFolder = masterData.batch_folder;
         setFullAutoStep(4, `✅ Đã tạo file Master thành công trong thư mục: ${masterData.batch_folder_name || 'Batch'}`);
+        notifyFullAutoStep("step4", "✅ Xong Bước 4: Gom Master (.xlsx)", `Đã tạo file Master trong thư mục: ${masterData.batch_folder_name || 'Batch'}`);
         await sleepWithAbort(1200);
         }
 
@@ -189255,6 +189279,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
 
         downloadedCsvPath = uploadData.csv_path;
         setFullAutoStep(6, `✅ Shopee đã xuất file thành công! Đã lưu CSV vào folder: ${uploadData.file_name}`);
+        notifyFullAutoStep("step5_6", "✅ Xong Bước 5 & 6: Upload & Tải CSV Shopee", `Đã tải xong file CSV: ${uploadData.file_name || 'AffiliateBatchCustomLinks.csv'}`);
         await sleepWithAbort(1200);
         }
 
@@ -189317,6 +189342,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
 
         const appliedCount = distData.total_channels || (distData.distributed_channels ? distData.distributed_channels.length : 0) || distData.channels_count || activeBrands.length;
         setFullAutoStep(7, `✅ Đã nạp & phân bổ link Shopee thành công cho ${appliedCount} kênh!`);
+        notifyFullAutoStep("step7", "✅ Xong Bước 7: Nạp CSV Shopee Tổng", `Đã nạp & phân bổ link Shopee cho ${appliedCount} kênh!`);
         await sleepWithAbort(1500);
         }
         // ═════════════════════════════════════════════════════════════════════
@@ -189346,6 +189372,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
         if (logEl) {
           logEl.innerHTML = `<span>🎉 <strong>HOÀN TẤT 100% QUY TRÌNH!</strong> Hệ thống đang tiến hành đăng video cho ${activeKeysList.length} kênh đã chọn!</span> <button type="button" onclick="cancelFullAutoPipeline()" style="margin-left:10px;padding:3px 10px;border-radius:6px;border:1px solid rgba(239,68,68,0.6);background:rgba(239,68,68,0.22);color:#fecaca;font-size:11.5px;font-weight:700;cursor:pointer;">🛑 Hủy Toàn Bộ Đang Đăng</button>`;
         }
+        notifyFullAutoStep("step8", "🎉 Xong Bước 8: Đã kích hoạt Đăng Tất Cả", `Hoàn tất 100% quy trình A→Z! Đang đăng video cho ${activeKeysList.length} kênh.`);
 
       } catch (errPipeline) {
         if (errPipeline && errPipeline.isPauseAtStep) {
@@ -189358,6 +189385,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
           }
         } else {
           console.error("Lỗi Full Auto Pipeline:", errPipeline);
+          notifyFullAutoStep("error", "❌ Lỗi Tự Động Hóa A→Z", String(errPipeline.message || errPipeline).slice(0, 180), "Basso");
           const logEl = document.getElementById("fullAutoLogMsg");
           if (logEl) {
             logEl.innerHTML = `<span style="color:#f87171;">❌ <strong>DỪNG TIẾN TRÌNH:</strong> ${escapeHtml(errPipeline.message || String(errPipeline))}</span>`;

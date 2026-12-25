@@ -47923,6 +47923,20 @@ def send_mac_desktop_notification(title: str, body: str, sound: str = "Basso"):
         pass
 
 
+@app.route("/api/notify_desktop", methods=["POST"])
+def api_notify_desktop():
+    """Gửi thông báo macOS desktop notification (và lưu lịch sử thông báo) từ frontend Full Auto."""
+    try:
+        data = request.get_json(silent=True) or {}
+        title = str(data.get("title") or "Affiliate Dashboard").strip()
+        body = str(data.get("body") or "").strip()
+        sound = str(data.get("sound") or "Glass").strip()
+        send_mac_desktop_notification(title=title, body=body, sound=sound)
+        return jsonify({"success": True})
+    except Exception as e:
+        return jsonify({"success": False, "message": str(e)}), 500
+
+
 def _forward_cancel_to_windows_worker(task_ids: list):
     """Chuyển tiếp lệnh hủy task sang Windows AdsPower Worker để dừng ngay các tác vụ bên Windows."""
     if not task_ids:
