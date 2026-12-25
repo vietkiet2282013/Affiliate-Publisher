@@ -102323,7 +102323,7 @@
 
                 <label for="batchSchedStartTime">📅 Bắt đầu:</label>
 
-                <input type="datetime-local" id="batchSchedStartTime" class="batch-sched-input">
+                <input type="datetime-local" id="batchSchedStartTime" class="batch-sched-input" onchange="if(document.getElementById('toggleBatchSchedule')?.checked) applyBatchSchedule(true);">
 
               </div>
 
@@ -102333,7 +102333,7 @@
 
                 <div class="sched-interval-input-wrap">
 
-                  <input type="number" id="batchSchedInterval" min="0" max="1440" value="15" class="batch-sched-input batch-sched-input-num">
+                  <input type="number" id="batchSchedInterval" min="0" max="1440" value="15" class="batch-sched-input batch-sched-input-num" onchange="if(document.getElementById('toggleBatchSchedule')?.checked) applyBatchSchedule(true);">
 
                   <span class="unit">phút/kênh</span>
 
@@ -154236,19 +154236,13 @@ function onBatchScheduleToggleChange(isChecked) {
 
         if (isOn) {
 
-
-
           toggleWrap.classList.add("is-on");
 
-
-
-          toggleLabel.textContent = "Đang bật hẹn giờ";
-
-
+          toggleLabel.textContent = (activeCount >= BRANDS_LIST.length)
+            ? `Đang bật hẹn giờ (${activeCount}/${BRANDS_LIST.length})`
+            : `Hẹn giờ (${activeCount}/${BRANDS_LIST.length})`;
 
           toggleLabel.style.color = "#34d399";
-
-
 
         } else {
 
@@ -154396,17 +154390,12 @@ function onBatchScheduleToggleChange(isChecked) {
 
       const startInput = document.getElementById("batchSchedStartTime");
 
-
-
       let startVal = (startInput?.value || "").trim();
-
-
 
       startVal = ensureFutureScheduleTime(startVal);
 
-
-
       if (startInput) startInput.value = startVal;
+      try { localStorage.setItem("batchSchedStartTime", startVal); } catch (_) {}
 
 
 
@@ -154440,13 +154429,10 @@ function onBatchScheduleToggleChange(isChecked) {
 
       const intervalInput = document.getElementById("batchSchedInterval");
 
-
-
       let intervalMin = parseInt(intervalInput?.value || "15", 10);
 
-
-
       if (isNaN(intervalMin) || intervalMin < 0) intervalMin = 0;
+      try { localStorage.setItem("batchSchedInterval", String(intervalMin)); } catch (_) {}
 
 
 
@@ -154488,39 +154474,25 @@ function onBatchScheduleToggleChange(isChecked) {
 
         const timeInput = document.getElementById("sched_time_" + brandKey);
 
-
-
-        if (timeInput) timeInput.value = dateStr;
-
-
-
-
-
-
+        if (timeInput) {
+          timeInput.value = dateStr;
+          timeInput.dispatchEvent(new Event("change", { bubbles: true }));
+        }
 
         const chk = document.getElementById("sched_enable_" + brandKey);
 
-
-
-        if (chk) chk.checked = true;
-
-
-
-
-
-
+        if (chk) {
+          chk.checked = true;
+          chk.setAttribute("checked", "checked");
+        }
 
         const box = document.getElementById("sched_box_" + brandKey);
 
-
-
         if (box) box.style.display = "block";
 
-
-
-
-
-
+        if (typeof toggleChannelSchedule === "function") {
+          try { toggleChannelSchedule(brandKey); } catch (_) {}
+        }
 
         debouncedSaveDraft(brandKey);
 
