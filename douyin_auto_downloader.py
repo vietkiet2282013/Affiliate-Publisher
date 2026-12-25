@@ -656,24 +656,41 @@ end run
                         self.navigate(initial_url)
                     if activate_window:
                         self._focus_tab()
+                    else:
+                        self._tuck_window_offscreen(found_wid)
                     return self.tab_id
 
-            # Nếu cửa sổ Chrome Douyin riêng đã tồn tại -> mở 1 TAB MỚI ngay trong cửa sổ đó (chạy song song nhiều kênh không đá nhau)
+            # Nếu cửa sổ Chrome Douyin riêng đã tồn tại -> tái sử dụng hoặc mở 1 TAB MỚI ngay trong cửa sổ ngầm đó
             if _MAC_CHROME_WIN_ID:
                 add_tab_script = '''
 on run argv
     set wIdStr to item 1 of argv
     set targetUrl to item 2 of argv
     set doAct to item 3 of argv
+    tell application "Finder"
+        set deskBounds to bounds of window of desktop
+    end tell
+    set sw to item 3 of deskBounds
+    set sh to item 4 of deskBounds
     tell application "Google Chrome"
         repeat with w in windows
             if (id of w as text) = wIdStr then
-                set newTab to make new tab at end of tabs of w with properties {URL:targetUrl}
                 if doAct = "1" then
+                    set bounds of w to {160, 100, 1400, 940}
+                    if targetUrl is not "" then
+                        set newTab to make new tab at end of tabs of w with properties {URL:targetUrl}
+                    else
+                        set newTab to active tab of w
+                    end if
                     set index of w to 1
                     activate
+                    return (id of w as text) & "|" & (id of newTab as text)
+                else
+                    -- Giữ cửa sổ Douyin ẩn ở mép ngoài góc dưới-phải màn hình (vẫn giữ visibilityState=visible, không che màn hình)
+                    set bounds of w to {sw - 4, sh - 4, sw + 1150, sh + 820}
+                    set newTab to make new tab at end of tabs of w with properties {URL:targetUrl}
+                    return (id of w as text) & "|" & (id of newTab as text)
                 end if
-                return (id of w as text) & "|" & (id of newTab as text)
             end if
         end repeat
     end tell
@@ -693,23 +710,46 @@ end run
 on run argv
     set targetUrl to item 1 of argv
     set doAct to item 2 of argv
+    tell application "System Events"
+        set frontApp to name of first application process whose frontmost is true
+    end tell
+    tell application "Finder"
+        set deskBounds to bounds of window of desktop
+    end tell
+    set sw to item 3 of deskBounds
+    set sh to item 4 of deskBounds
     tell application "Google Chrome"
-        -- Luôn mở 1 CỬA SỔ CHROME MỚI riêng biệt (kế thừa đúng profile đã đăng nhập Douyin), KHÔNG mở tab chen vào cửa sổ Chrome người dùng đang làm việc
+        set prevWinId to ""
+        if (count of windows) > 0 then
+            set prevWinId to (id of front window as text)
+        end if
         set newWin to make new window
-        set bounds of newWin to {140, 100, 1420, 960}
-        set URL of active tab of newWin to targetUrl
         if doAct = "1" then
+            set bounds of newWin to {160, 100, 1400, 940}
+            set URL of active tab of newWin to targetUrl
             set index of newWin to 1
             activate
         else
-            -- Đẩy cửa sổ mới ra phía sau cửa sổ Chrome người dùng đang làm việc (không chiếm màn hình)
-            if (count of windows) > 1 then
-                set index of newWin to (count of windows)
+            -- Đặt cửa sổ Douyin ra ngoài góc dưới-phải màn hình (chỉ 4px chạm mép để Chrome vẫn render video 100% mà KHÔNG hiện đè lên màn hình làm việc)
+            set bounds of newWin to {sw - 4, sh - 4, sw + 1150, sh + 820}
+            set URL of active tab of newWin to targetUrl
+            if prevWinId is not "" then
+                repeat with w in windows
+                    if (id of w as text) = prevWinId then
+                        set index of w to 1
+                        exit repeat
+                    end if
+                end repeat
             end if
         end if
-        return (id of newWin as text) & "|" & (id of active tab of newWin as text)
+        set retVal to (id of newWin as text) & "|" & (id of active tab of newWin as text)
     end tell
-    return "__ERR__"
+    if doAct is not "1" and frontApp is not "Google Chrome" then
+        try
+            tell application frontApp to activate
+        end try
+    end if
+    return retVal
 end run
 '''
             rc, res, err = _run_osascript(open_script, [initial_url, "1" if activate_window else "0"], timeout=20)
@@ -721,6 +761,30 @@ end run
             _MAC_CHROME_WIN_ID = wid
             _MAC_CHROME_TAB_ID = tid
             return tid
+
+    def _tuck_window_offscreen(self, win_id: str = ""):
+        target_wid = str(win_id or self.win_id or "").strip()
+        if not target_wid:
+            return
+        s = '''
+on run argv
+    set wIdStr to item 1 of argv
+    tell application "Finder"
+        set deskBounds to bounds of window of desktop
+    end tell
+    set sw to item 3 of deskBounds
+    set sh to item 4 of deskBounds
+    tell application "Google Chrome"
+        repeat with w in windows
+            if (id of w as text) = wIdStr then
+                set bounds of w to {sw - 4, sh - 4, sw + 1150, sh + 820}
+                return "OK"
+            end if
+        end repeat
+    end tell
+end run
+'''
+        _run_osascript(s, [target_wid], timeout=8)
 
     def _focus_tab(self):
         if not self.tab_id:
@@ -734,6 +798,7 @@ on run argv
             repeat with t in tabs of w
                 set idx to idx + 1
                 if (id of t as text) = tIdStr then
+                    set bounds of w to {160, 100, 1400, 940}
                     set active tab index of w to idx
                     set index of w to 1
                     activate
@@ -756,8 +821,12 @@ on run argv
     set targetUrl to item 2 of argv
     tell application "Google Chrome"
         repeat with w in windows
+            set idx to 0
             repeat with t in tabs of w
+                set idx to idx + 1
                 if (id of t as text) = tIdStr then
+                    -- Chỉ chuyển active tab BÊN TRONG cửa sổ ngầm (KHÔNG activate, KHÔNG đổi thứ tự cửa sổ của người dùng)
+                    set active tab index of w to idx
                     set URL of t to targetUrl
                     return "OK"
                 end if
@@ -1438,14 +1507,11 @@ def _run_download_via_mac_live_chrome(
                     _LAST_DOUYIN_SEARCH_TS = time.time()
                     if cap_hit:
                         _CAPTCHA_CIRCUIT_OPEN = True
-                        try:
-                            chrome._focus_tab()
-                        except Exception:
-                            pass
                 if cap_hit:
                     captcha_hit = True
                     captcha_reason = cap_reason or "Phát hiện CAPTCHA trên Douyin!"
-                    wdb.add_process_log(job_uid, f"🛑 CẢNH BÁO CAPTCHA: {captcha_reason} (Vui lòng mở Chrome hoàn tất xác minh thủ công rồi bấm tải lại)", "error")
+                    wdb.add_process_log(job_uid, f"🛑 CẢNH BÁO CAPTCHA: {captcha_reason} (Bấm '🔓 Xác minh CAPTCHA' khi bạn rảnh rồi bấm Tải lại — không tự bật đè màn hình)", "error")
+                    _send_mac_notification("🛑 Douyin gặp CAPTCHA", f"{brand_name}: Bấm 'Xác minh CAPTCHA' trên Dashboard khi rảnh để tiếp tục.")
                     break
 
                 fresh_candidates = []
@@ -1495,14 +1561,11 @@ def _run_download_via_mac_live_chrome(
                         _LAST_DOUYIN_VIDEO_NAV_TS = time.time()
                         if s_info.get("captcha_hit"):
                             _CAPTCHA_CIRCUIT_OPEN = True
-                            try:
-                                chrome._focus_tab()
-                            except Exception:
-                                pass
                     if s_info.get("captcha_hit"):
                         captcha_hit = True
                         captcha_reason = s_info.get("captcha_reason") or "Phát hiện CAPTCHA trên trang video Douyin!"
-                        wdb.add_process_log(job_uid, f"🛑 CẢNH BÁO CAPTCHA: {captcha_reason}", "error")
+                        wdb.add_process_log(job_uid, f"🛑 CẢNH BÁO CAPTCHA: {captcha_reason} (Bấm '🔓 Xác minh CAPTCHA' khi rảnh rồi Tải lại)", "error")
+                        _send_mac_notification("🛑 Douyin gặp CAPTCHA", f"{brand_name}: Bấm 'Xác minh CAPTCHA' trên Dashboard khi rảnh để tiếp tục.")
                         break
 
                     all_stream_urls = (s_info.get("combined_urls") or []) + (s_info.get("video_urls") or [])
@@ -1994,40 +2057,39 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
     cmd_script = os.path.join(AFFILIATE_ROOT, "TỰ_ĐỘNG_VIỆT_HÓA_VÀ_RENDER_VIDEO.command")
     runner_sh = os.path.join(EDIT_LOGS_DIR, f"{job_uid}_run.sh")
     with open(log_path, "w", encoding="utf-8") as lf:
-        lf.write(f"🎬 Đang mở Terminal Edit: {batch_dir}\n")
+        lf.write(f"🎬 Đang chạy ngầm Edit & Việt hóa video (không bật cửa sổ đè màn hình): {batch_dir}\n")
 
     if sys.platform == "darwin" and os.path.exists(cmd_script):
         with open(runner_sh, "w", encoding="utf-8") as sf:
             sf.write(
                 "#!/bin/bash\n"
                 "export PYTHONIOENCODING=utf-8\n"
+                "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\n"
                 f'echo $$ > "{pid_file}"\n'
-                f'"{cmd_script}" "{batch_dir}" 2>&1 | tee -a "{log_path}"\n'
-                'EC=${PIPESTATUS[0]}\n'
+                f'"{cmd_script}" "{batch_dir}" >> "{log_path}" 2>&1\n'
+                'EC=$?\n'
                 f'echo "$EC" > "{done_file}"\n'
                 "exit $EC\n"
             )
         os.chmod(runner_sh, 0o755)
-        subprocess.Popen(
-            [
-                "osascript",
-                "-e", 'tell application "Terminal" to activate',
-                "-e", f'tell application "Terminal" to do script "bash \\"{runner_sh}\\""',
-            ],
+        bg_proc = subprocess.Popen(
+            ["/bin/bash", runner_sh],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
-        # Chờ tối đa 3s lấy PID từ pid_file
-        term_pid = 0
-        for _ in range(15):
+        term_pid = bg_proc.pid
+        for _ in range(10):
             if os.path.exists(pid_file):
                 try:
-                    term_pid = int(open(pid_file).read().strip() or "0")
-                    if term_pid > 0:
+                    p_val = int(open(pid_file).read().strip() or "0")
+                    if p_val > 0:
+                        term_pid = p_val
                         break
                 except Exception:
                     pass
-            time.sleep(0.2)
+            time.sleep(0.15)
 
         wdb.update_download_job(
             job_uid,
@@ -2035,7 +2097,7 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
             edit_pid=term_pid,
             edit_log_path=log_path,
         )
-        wdb.add_process_log(job_uid, f"🖥️ Đã mở cửa sổ Terminal Edit '{job['batch_name']}'!", "info")
+        wdb.add_process_log(job_uid, f"🥷 Đang chạy ngầm Edit & Việt hóa '{job['batch_name']}' (PID {term_pid} — không bật Terminal đè màn hình)!", "info")
 
         def _watch_terminal():
             while not os.path.exists(done_file) and not os.path.exists(cancel_file):
@@ -2329,14 +2391,24 @@ def api_douyin_auto_open_folder():
 
 @douyin_auto_bp.route("/api/douyin-auto/open-login-browser", methods=["POST"])
 def api_douyin_auto_open_login_browser():
-    """Mở 'Cửa sổ mới' trong chính Google Chrome thật (đúng profile đã đăng nhập Douyin của người dùng)."""
+    """Đưa cửa sổ Chrome Douyin lên màn hình khi người dùng chủ động bấm để đăng nhập / giải CAPTCHA."""
     if sys.platform == "darwin" and _MacLiveChromeDouyin.is_chrome_running():
         try:
             chrome = _MacLiveChromeDouyin()
+            if _MAC_CHROME_TAB_ID:
+                chrome.tab_id = _MAC_CHROME_TAB_ID
+                chrome.win_id = _MAC_CHROME_WIN_ID
+                if chrome._find_tab_window(chrome.tab_id):
+                    chrome._focus_tab()
+                    return jsonify({
+                        "success": True,
+                        "message": "Đã đưa cửa sổ Douyin lên màn hình để bạn đăng nhập / giải CAPTCHA (khi bấm Tải lại hệ thống sẽ tự giấu cửa sổ chạy ngầm lại)!",
+                    })
+                chrome.tab_id = None
             chrome.ensure_window(initial_url="https://www.douyin.com/", activate_window=True)
             return jsonify({
                 "success": True,
-                "message": "Đã mở tab tới douyin.com ngay trong Google Chrome thật (đúng profile của bạn)!",
+                "message": "Đã mở cửa sổ douyin.com trong Google Chrome thật để bạn đăng nhập / giải CAPTCHA!",
             })
         except Exception as e:
             return jsonify({"success": False, "message": str(e)}), 500
