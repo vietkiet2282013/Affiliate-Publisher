@@ -32112,9 +32112,13 @@ def _execute_upload_task(task_id, params):
                 "threads": b_data.get("threads", {}).get("username"),
             }
             brand_display_win = b_data.get("name", brand_key)
-            win_tags = list(combined_tags_list or [])
-            if not win_tags:
-                win_tags = [brand_display_win] + (youtube_tags or []) + default_tags
+            win_tags = []
+            _seen_wt = set()
+            for _wt in (list(youtube_tags or []) + list(combined_tags_list or []) + list(default_tags or []) + [brand_display_win]):
+                _wt_c = str(_wt or "").strip()
+                if _wt_c and _wt_c.lower() not in _seen_wt:
+                    _seen_wt.add(_wt_c.lower())
+                    win_tags.append(_wt_c)
             win_res = execute_adspower_platforms_on_windows(
                 task_id=task_id,
                 task=task,
@@ -32428,7 +32432,7 @@ def _execute_upload_task(task_id, params):
 
 
 
-                tt_candidate_tags = [brand_display] + (youtube_tags or []) + default_tags
+                tt_candidate_tags = list(youtube_tags or []) + list(default_tags or []) + [brand_display]
 
 
 
@@ -40750,7 +40754,7 @@ def run_manual_adspower_task(task_id, params):
         manual_raw_tags = params.get("youtube_tags") or []
         manual_combined_tags = []
         _seen_mt = set()
-        for _mt in (list(manual_default_tags) + list(manual_raw_tags)):
+        for _mt in (list(manual_raw_tags) + list(manual_default_tags)):
             _mt_c = str(_mt or "").strip()
             if _mt_c and _mt_c.lower() not in _seen_mt:
                 _seen_mt.add(_mt_c.lower())

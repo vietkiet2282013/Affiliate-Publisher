@@ -347,32 +347,53 @@ class CDPClient:
                 await asyncio.sleep(_rnd.uniform(0.022, 0.058))
 
 
-def format_tiktok_title_and_tags(title: str, caption: str, tags: list, max_hashtags: int = 4) -> str:
-    """Định dạng tiêu đề và tối đa 4 hashtag 100% KHÔNG DẤU cho TikTok Studio."""
+_GENERIC_FILLER_TAGS = {
+    "shorts", "short", "reels", "reel", "viral", "trending", "xuhuong",
+    "fyp", "foryou", "foryoupage", "shopeehaul", "review", "affiliate",
+}
+
+
+def format_tiktok_title_and_tags(title: str, caption: str, tags: list, max_hashtags: int = 5) -> str:
+    """Định dạng tiêu đề và tối đa max_hashtags hashtag 100% KHÔNG DẤU cho TikTok Studio.
+    Ưu tiên tuyệt đối hashtag theo SẢN PHẨM / GEMINI GEN (trong caption & tags cụ thể)
+    trước các tag chung chung như #shorts #reels #viral #shopeehaul.
+    """
     import re
     existing_in_title = re.findall(r'#[\w\u0080-\uffff]+', title or '')
-    candidate_tags = []
+    primary_tags = []
+    generic_tags = []
+    seen_lower = set()
+
+    def _add_tag(raw_t: str, prefer_primary: bool = True):
+        c = to_clean_hashtag(raw_t)
+        if not c:
+            return
+        cl = c.lower()
+        if cl in seen_lower or cl == "shopeehaul":
+            return
+        seen_lower.add(cl)
+        if prefer_primary and cl not in _GENERIC_FILLER_TAGS:
+            primary_tags.append(f"#{c}")
+        else:
+            generic_tags.append(f"#{c}")
+
+    # 1. Hashtag có sẵn trong tiêu đề
     for t in existing_in_title:
-        c = to_clean_hashtag(t)
-        if c and c.lower() not in [x.lower().lstrip('#') for x in candidate_tags]:
-            candidate_tags.append(f"#{c}")
-            
+        _add_tag(t, prefer_primary=True)
+
+    # 2. Hashtag Gemini sinh ra trong caption (thường bám sát sản phẩm nhất)
+    if caption:
+        for ct in re.findall(r'#[\w\u0080-\uffff]+', caption):
+            _add_tag(ct, prefer_primary=True)
+
+    # 3. Tags truyền vào (ưu tiên tag cụ thể/sản phẩm; tag chung chung đẩy xuống cuối)
     if tags:
         for t in tags:
             if not t:
                 continue
-            c = to_clean_hashtag(t)
-            if c and c.lower() not in [x.lower().lstrip('#') for x in candidate_tags]:
-                candidate_tags.append(f"#{c}")
-                    
-    if len(candidate_tags) < max_hashtags and caption:
-        cap_tags = re.findall(r'#[\w\u0080-\uffff]+', caption)
-        for ct in cap_tags:
-            c = to_clean_hashtag(ct)
-            if c and c.lower() not in [x.lower().lstrip('#') for x in candidate_tags]:
-                candidate_tags.append(f"#{c}")
+            _add_tag(str(t), prefer_primary=True)
 
-    final_tags = candidate_tags[:max_hashtags]
+    final_tags = (primary_tags + generic_tags)[:max_hashtags]
     clean_title = (title or '').strip()
     for t in existing_in_title:
         clean_title = re.sub(re.escape(t), '', clean_title)
@@ -745,8 +766,8 @@ def upload_tiktok_info_adspower(
 
     log(f"🔗 Đã kết nối cổng CDP AdsPower: {cdp_port}. Bắt đầu Direct CDP...")
 
-    # Chuẩn bị tiêu đề sạch và tối đa 4 hashtag đi kèm theo yêu cầu người dùng
-    full_content = format_tiktok_title_and_tags(title=title, caption=caption, tags=tags, max_hashtags=4)
+    # Chuẩn bị tiêu đề sạch và tối đa 5 hashtag (ưu tiên sản phẩm/Gemini trước)
+    full_content = format_tiktok_title_and_tags(title=title, caption=caption, tags=tags, max_hashtags=5)
     if not full_content:
         base_name = os.path.splitext(os.path.basename(video_path))[0]
         full_content = base_name.strip()
