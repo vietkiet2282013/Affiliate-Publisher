@@ -3075,11 +3075,12 @@ fi
     os.chmod(runner_sh, 0o755)
 
     if sys.platform == "darwin":
-        escaped_sh = runner_sh.replace("\\", "\\\\").replace('"', '\\"')
         subprocess.Popen(
-            ["osascript", "-e", f'tell application "Terminal" to do script "{escaped_sh}"', "-e", 'tell application "Terminal" to activate'],
+            ["/bin/bash", runner_sh],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
         )
     else:
         subprocess.Popen(["bash", runner_sh], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
