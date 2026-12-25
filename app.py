@@ -69275,6 +69275,27 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
         except Exception as e_meta:
             print(f"⚠️ Lỗi lưu ai_metadata.json: {e_meta}")
 
+        try:
+            _b_noti = brand_name or brand_key or "Kênh Affiliate"
+            _v_noti = os.path.basename(edited_video_path or video_path or "")
+            _t_noti = str((default_opt or {}).get("title") or "").strip()
+            _n_opts = len(options or [])
+            _n_prods = len(detected_products or [])
+            _body_parts = []
+            if _v_noti:
+                _body_parts.append(_v_noti)
+            if _t_noti:
+                _body_parts.append(_t_noti)
+            else:
+                _body_parts.append(f"Đã tạo {_n_opts} phương án • {_n_prods} sản phẩm")
+            send_mac_desktop_notification(
+                title=f"✨ Gemini Gen xong: {_b_noti}",
+                body="\n".join(_body_parts),
+                sound="Glass",
+            )
+        except Exception:
+            pass
+
         return jsonify({
             "success": True,
             "options": options,
