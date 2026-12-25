@@ -249,16 +249,29 @@ def recover_affiliate_links(video_id, title=None, brand_key=None):
                     prods = t.get("products") or t.get("params", {}).get("products") or []
                     yt_only_links = []
                     fallback_links = []
+                    seen_prod_keys_yt = set()
+                    seen_prod_keys_fb = set()
                     for p in prods:
                         if isinstance(p, dict):
                             l = (p.get("link") or p.get("link_goc") or "").strip()
                             if not (l and any(k in l for k in ["shopee.vn", "s.shopee.vn", "shope.ee"])):
                                 continue
+                            # Khóa chống trùng cùng 1 sản phẩm (nhiều link custom khác nền tảng cho cùng 1 SP)
+                            pkey = (
+                                str(p.get("link_goc") or "").strip().split("?")[0].lower()
+                                or str(p.get("sub_id2") or "").strip().lower()
+                                or str(p.get("name") or "").strip().lower()
+                                or l.split("?")[0].lower()
+                            )
                             plat = str(p.get("platform") or p.get("sub_id1") or "").strip().lower()
                             if plat == "youtube":
-                                yt_only_links.append(l)
+                                if pkey not in seen_prod_keys_yt:
+                                    seen_prod_keys_yt.add(pkey)
+                                    yt_only_links.append(l)
                             else:
-                                fallback_links.append(l)
+                                if pkey not in seen_prod_keys_fb:
+                                    seen_prod_keys_fb.add(pkey)
+                                    fallback_links.append(l)
                     if yt_only_links:
                         found_links.extend(yt_only_links)
                     else:
@@ -298,15 +311,27 @@ def recover_affiliate_links(video_id, title=None, brand_key=None):
                                             reader = _csv_rec.DictReader(f_csv)
                                             yt_csv_links = []
                                             any_csv_links = []
+                                            seen_pk_yt = set()
+                                            seen_pk_any = set()
                                             for row in reader:
                                                 sub1 = str(row.get("Sub_id1") or row.get("sub_id1") or "").strip().lower()
                                                 short_u = str(row.get("Liên kết chuyển đổi") or row.get("short_url") or row.get("link") or "").strip()
                                                 if not (short_u and any(k in short_u for k in ["s.shopee.vn", "shope.ee", "shopee.vn"])):
                                                     continue
+                                                pk = (
+                                                    str(row.get("Liên kết gốc") or "").strip().split("?")[0].lower()
+                                                    or str(row.get("Sub_id2") or row.get("sub_id2") or "").strip().lower()
+                                                    or str(row.get("Tên sản phẩm") or "").strip().lower()
+                                                    or short_u.split("?")[0].lower()
+                                                )
                                                 if sub1 == "youtube":
-                                                    yt_csv_links.append(short_u)
+                                                    if pk not in seen_pk_yt:
+                                                        seen_pk_yt.add(pk)
+                                                        yt_csv_links.append(short_u)
                                                 else:
-                                                    any_csv_links.append(short_u)
+                                                    if pk not in seen_pk_any:
+                                                        seen_pk_any.add(pk)
+                                                        any_csv_links.append(short_u)
                                             picked = yt_csv_links if yt_csv_links else any_csv_links
                                             if picked:
                                                 found_links.extend(picked[:3])
