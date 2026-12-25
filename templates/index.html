@@ -290935,7 +290935,7 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
             </div>
             ${kws ? `<div style="font-size:11px;color:#cbd5e1;margin-top:4px;overflow-wrap:anywhere;word-break:break-word;">🔎 Từ khóa Gemini: <span style="color:#fde68a;">${_escVietHtml(kws)}</span></div>` : ""}
             ${hasTerminalLogs ? `
-              <div style="margin-top:8px;padding:8px 10px;background:#05080f;border:1px solid rgba(56,189,248,0.18);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.55;max-height:130px;overflow-y:auto;overflow-x:hidden;">
+              <div id="douyinAutoLog_${j.job_uid}" style="margin-top:8px;padding:8px 10px;background:#05080f;border:1px solid rgba(56,189,248,0.18);border-radius:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.55;max-height:130px;overflow-y:auto;overflow-x:hidden;">
                 ${logLinesHtml}${errLineHtml}${editLineHtml}
               </div>` : ""}
             <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
@@ -290946,11 +290946,46 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
               </button>
               ${j.edit_status === "running" ? `<button type="button" onclick="cancelDouyinAutoEdit('${j.job_uid}')" style="padding:6px 12px;border-radius:7px;border:1px solid rgba(248,113,113,0.5);background:rgba(239,68,68,0.2);color:#fca5a5;font-size:12px;font-weight:600;cursor:pointer;">⏹ Hủy Edit</button>` : ""}
               ${j.batch_dir ? `<button type="button" onclick="openDouyinAutoFolder('${j.job_uid}')" ${Number(j.downloaded_count || 0) > 0 ? "" : "disabled"} style="padding:6px 12px;border-radius:7px;border:1px solid ${Number(j.downloaded_count || 0) > 0 ? "rgba(56,189,248,0.45)" : "rgba(71,85,105,0.4)"};background:${Number(j.downloaded_count || 0) > 0 ? "rgba(14,165,233,0.16)" : "rgba(71,85,105,0.25)"};color:${Number(j.downloaded_count || 0) > 0 ? "#7dd3fc" : "#64748b"};font-size:12px;font-weight:600;cursor:${Number(j.downloaded_count || 0) > 0 ? "pointer" : "not-allowed"};">📂 Mở Finder</button>` : ""}
+              ${hasTerminalLogs ? `<button type="button" onclick="copyDouyinAutoJobLog('${j.job_uid}', '${_escVietHtml((j.brand_name || '').replace(/'/g, ''))} (${_escVietHtml((j.batch_name || '').replace(/'/g, ''))})', this)" title="Sao chép toàn bộ log tiến trình này" style="padding:6px 12px;border-radius:7px;border:1px solid rgba(148,163,184,0.38);background:rgba(51,65,85,0.45);color:#e2e8f0;font-size:12px;font-weight:600;cursor:pointer;">📋 Copy log</button>` : ""}
               ${j.edit_log_path ? `<button type="button" onclick="viewDouyinAutoEditLog('${j.job_uid}')" style="padding:5px 10px;border-radius:7px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:#cbd5e1;font-size:11px;cursor:pointer;">📄 Xem log Edit</button>` : ""}
             </div>
           </div>`;
       }).join("");
     } catch (e) {}
+  }
+
+  async function copyDouyinAutoJobLog(jobUid, headerLabel, btnEl) {
+    const el = document.getElementById(`douyinAutoLog_${jobUid}`);
+    const bodyText = el ? (el.innerText || el.textContent || "").trim() : "";
+    const fullText = headerLabel ? `[${headerLabel}]\n${bodyText}` : bodyText;
+    if (!fullText) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(fullText);
+        ok = true;
+      }
+    } catch (_) {}
+    if (!ok) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = fullText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch (_) {}
+    }
+    if (btnEl) {
+      const oldTxt = btnEl.textContent;
+      btnEl.textContent = ok ? "✅ Đã copy!" : "❌ Lỗi copy";
+      setTimeout(() => { btnEl.textContent = oldTxt; }, 1500);
+    }
+    if (ok && typeof showToast === "function") {
+      showToast(`📋 Đã copy log: ${headerLabel}`, "success");
+    }
   }
 
   async function stopDouyinAutoJob(jobUid) {
