@@ -108257,7 +108257,7 @@
 
 
 
-  <div class="tasks-drawer" id="tasksDrawer">
+  <div class="tasks-drawer" id="tasksDrawer" style="display:none !important;">
 
 
 
@@ -108673,7 +108673,7 @@
 
 
 
-  <div class="floating-queue-btn" onclick="toggleTaskDrawer()" title="Mở Hàng Đợi Upload">
+  <div class="floating-queue-btn" style="display:none !important;" onclick="toggleTaskDrawer()" title="Mở Hàng Đợi Upload">
 
 
 
@@ -190306,7 +190306,10 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
 
 
 
+    window._HIDE_TASK_DRAWER = true;
+
     function toggleTaskDrawer() {
+      if (window._HIDE_TASK_DRAWER) return;
 
 
 
@@ -190483,6 +190486,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
 
 
     function openTaskDrawer() {
+      if (window._HIDE_TASK_DRAWER) return;
 
 
 
