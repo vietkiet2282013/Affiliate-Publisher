@@ -247,16 +247,28 @@ def recover_affiliate_links(video_id, title=None, brand_key=None):
 
                 if is_match:
                     prods = t.get("products") or t.get("params", {}).get("products") or []
+                    yt_only_links = []
+                    fallback_links = []
                     for p in prods:
                         if isinstance(p, dict):
-                            l = p.get("link") or p.get("link_goc")
-                            if l and any(k in l for k in ["shopee.vn", "s.shopee.vn", "shope.ee"]):
-                                found_links.append(l.strip())
-                    for l_msg in t.get("logs", []):
-                        m = re.search(r'👉\s*Link Shopee:\s*(https?://\S+)', l_msg)
-                        if m: found_links.append(m.group(1).strip())
-                        m2 = re.findall(r'https?://s\.shopee\.vn/\S+', l_msg)
-                        found_links.extend([x.strip() for x in m2])
+                            l = (p.get("link") or p.get("link_goc") or "").strip()
+                            if not (l and any(k in l for k in ["shopee.vn", "s.shopee.vn", "shope.ee"])):
+                                continue
+                            plat = str(p.get("platform") or p.get("sub_id1") or "").strip().lower()
+                            if plat == "youtube":
+                                yt_only_links.append(l)
+                            else:
+                                fallback_links.append(l)
+                    if yt_only_links:
+                        found_links.extend(yt_only_links)
+                    else:
+                        found_links.extend(fallback_links)
+                    if not found_links:
+                        for l_msg in t.get("logs", []):
+                            m = re.search(r'👉\s*Link Shopee:\s*(https?://\S+)', l_msg)
+                            if m: found_links.append(m.group(1).strip())
+                            m2 = re.findall(r'https?://s\.shopee\.vn/\S+', l_msg)
+                            found_links.extend([x.strip() for x in m2])
                     if found_links:
                         break
         except Exception:
@@ -280,11 +292,31 @@ def recover_affiliate_links(video_id, title=None, brand_key=None):
                             if ("affiliatebatch" in fl or "custom" in fl) and fl.endswith((".csv", ".xlsx")):
                                 fp = os.path.join(root, f)
                                 try:
-                                    with open(fp, "r", encoding="utf-8", errors="ignore") as f_txt:
-                                        links_in_file = re.findall(r"https?://(?:s\.shopee\.vn|shope\.ee|shopee\.vn)[^\s<>\"',]+", f_txt.read())
-                                        if links_in_file:
-                                            found_links.extend(links_in_file)
-                                            break
+                                    if fl.endswith(".csv"):
+                                        import csv as _csv_rec
+                                        with open(fp, "r", encoding="utf-8-sig", errors="ignore") as f_csv:
+                                            reader = _csv_rec.DictReader(f_csv)
+                                            yt_csv_links = []
+                                            any_csv_links = []
+                                            for row in reader:
+                                                sub1 = str(row.get("Sub_id1") or row.get("sub_id1") or "").strip().lower()
+                                                short_u = str(row.get("Liên kết chuyển đổi") or row.get("short_url") or row.get("link") or "").strip()
+                                                if not (short_u and any(k in short_u for k in ["s.shopee.vn", "shope.ee", "shopee.vn"])):
+                                                    continue
+                                                if sub1 == "youtube":
+                                                    yt_csv_links.append(short_u)
+                                                else:
+                                                    any_csv_links.append(short_u)
+                                            picked = yt_csv_links if yt_csv_links else any_csv_links
+                                            if picked:
+                                                found_links.extend(picked[:3])
+                                                break
+                                    else:
+                                        with open(fp, "r", encoding="utf-8", errors="ignore") as f_txt:
+                                            links_in_file = re.findall(r"https?://(?:s\.shopee\.vn|shope\.ee|shopee\.vn)[^\s<>\"',]+", f_txt.read())
+                                            if links_in_file:
+                                                found_links.extend(links_in_file[:3])
+                                                break
                                 except Exception:
                                     pass
                         if found_links:
@@ -299,7 +331,7 @@ def recover_affiliate_links(video_id, title=None, brand_key=None):
         if l_clean not in seen:
             seen.add(l_clean)
             unique_links.append(l)
-    return unique_links
+    return unique_links[:3]
 
 
 def clean_yt_comment_ctas(text: str) -> str:
@@ -502,7 +534,7 @@ Trả về DUY NHẤT một chuỗi JSON hợp lệ:
             body_desc = re.sub(r"🛒\s*MUA SẢN PHẨM[\s\S]*?(?=(?:\n\s*#[^\n]+)+\s*$|$)", "", body_desc, flags=re.IGNORECASE).strip()
             body_desc = clean_yt_comment_ctas(body_desc)
 
-            aff_items = [f"👉 Link mua chính hãng: {lk}" for lk in links_to_use[:5]]
+            aff_items = [f"👉 Link mua chính hãng: {lk}" for lk in links_to_use[:3]]
             aff_block = "🛒 MUA SẢN PHẨM CHÍNH HÃNG TẠI ĐÂY:\n\n" + "\n\n".join(aff_items)
 
             new_desc = f"{body_desc}\n\n{aff_block}\n\n{tag_desc}".strip() if body_desc else f"{aff_block}\n\n{tag_desc}".strip()

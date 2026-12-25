@@ -28523,21 +28523,7 @@ def _build_yt_description(
 
 
         if formatted_items:
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            formatted_items = formatted_items[:3]
             was_injected = True
 
 
