@@ -879,9 +879,13 @@ class AdsPowerManualPoster:
             close_btn.click(force=True)
             time.sleep(2)
 
-        # Tự động vào video vừa đăng để comment hướng dẫn xem link ở phần mô tả (gõ chữ từ từ giống người thật)
+        # Tự động vào video vừa đăng để comment hướng dẫn xem link ở phần mô tả (CHỈ comment khi kênh KHÔNG bật 'Bỏ Shopee')
+        skip_yt_cmt = (
+            isinstance(comments, list)
+            and any(str(c).strip() == "__NO_YT_COMMENT__" for c in comments)
+        )
         yt_guide_cmt = "📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"
-        if video_url:
+        if video_url and not skip_yt_cmt:
             m_vid = re.search(r"(?:youtu\.be/|youtube\.com/shorts/|v=)([A-Za-z0-9_-]{8,15})", str(video_url))
             yt_vid_id = m_vid.group(1) if m_vid else ""
             if yt_vid_id:
@@ -2885,7 +2889,11 @@ class AdsPowerManualPoster:
             # 1. YouTube
             if "youtube" in platforms:
                 try:
-                    yt_cmts = comments_map.get("youtube", []) or ["📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"]
+                    _raw_yt_cmts = comments_map.get("youtube")
+                    if isinstance(_raw_yt_cmts, list) and any(str(c).strip() == "__NO_YT_COMMENT__" for c in _raw_yt_cmts):
+                        yt_cmts = ["__NO_YT_COMMENT__"]
+                    else:
+                        yt_cmts = _raw_yt_cmts or ["📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"]
                     yt_t = (title_map or {}).get("youtube") or title
                     yt_c = (caption_map or {}).get("youtube") or caption
                     res_yt_proc = self.process_youtube(context, video_path, yt_t, yt_c, comments=yt_cmts, privacy=privacy, progress_cb=progress_cb, tags=tags)

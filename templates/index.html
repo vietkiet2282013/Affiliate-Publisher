@@ -180420,8 +180420,9 @@ ${origRowHtml}
 
 
 
-        let excelPath = (document.getElementById("excel_" + brandKey)?.value || "").trim();
-        if (!excelPath) {
+        const isSkipShopee = (typeof isChannelSkipShopee === "function" && isChannelSkipShopee(brandKey));
+        let excelPath = isSkipShopee ? "" : (document.getElementById("excel_" + brandKey)?.value || "").trim();
+        if (!excelPath && !isSkipShopee) {
           excelPath = await hydrateChannelLinksFromFolder(brandKey, videoPath);
         }
 
@@ -180657,7 +180658,7 @@ ${origRowHtml}
 
 
 
-        if (!excelPath) missing.push("Link/File Shopee");
+        if (!excelPath && !isSkipShopee) missing.push("Link/File Shopee");
 
 
 
@@ -189174,13 +189175,19 @@ ${origRowHtml}
             throw new Error(`${label} (HTTP ${res.status}): phản hồi không phải JSON hợp lệ — ${raw.replace(/<[^>]+>/g, " ").trim().slice(0, 160)}`);
           }
         };
-let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFilePath : "";
+        const nonSkipShopeeBrands = activeBrands.filter(b => !(typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key)));
+        let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFilePath : "";
         let batchFolder = (resumeCp && resumeCp.batchFolder) ? resumeCp.batchFolder : "";
+        let downloadedCsvPath = (resumeCp && resumeCp.downloadedCsvPath) ? resumeCp.downloadedCsvPath : "";
+        if (nonSkipShopeeBrands.length === 0) {
+          setFullAutoStep(7, `⏭️ Toàn bộ ${activeBrands.length} kênh đang bật 'Bỏ Shopee' — bỏ qua Gom Master / Shopee / Nạp CSV, chuyển thẳng sang Đăng video!`);
+          notifyFullAutoStep("step4_7_skip", "⏭️ Bỏ qua bước Shopee", `Tất cả ${activeBrands.length} kênh đều đang bật 'Bỏ Shopee' — chuyển thẳng sang Bước 8 (Đăng)!`);
+        } else {
         if (resumeStep <= 4) {
         setFullAutoStep(4, "Đang gom link sản phẩm tất cả các kênh vào file Master_Batch_Custom_Links.xlsx...");
 
         const channelsPayload = [];
-        activeBrands.forEach(b => {
+        nonSkipShopeeBrands.forEach(b => {
           const links = channelOriginLinks[b.key] || [];
           const vInput = document.getElementById("video_" + b.key);
           let vPath = vInput ? vInput.value.trim() : "";
@@ -189230,7 +189237,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
             batchFolder
           }, `Đã tạo file Master — tạm dừng trước Bước ${stopAtStep} (${FULL_AUTO_STEP_NAMES[stopAtStep]}).`);
         }
-        let downloadedCsvPath = (resumeCp && resumeCp.downloadedCsvPath) ? resumeCp.downloadedCsvPath : "";
+        let _unusedDownloadedCsvPath = downloadedCsvPath;
         if (resumeStep <= 6) {
         setFullAutoStep(5, "Đang mở Shopee Affiliate & tự động tải file Master lên hệ thống...");
 
@@ -189316,6 +189323,7 @@ let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFile
         setFullAutoStep(7, `✅ Đã nạp & phân bổ link Shopee thành công cho ${appliedCount} kênh!`);
         notifyFullAutoStep("step7", "✅ Xong Bước 7: Nạp CSV Shopee Tổng", `Đã nạp & phân bổ link Shopee cho ${appliedCount} kênh!`);
         await sleepWithAbort(1500);
+        }
         }
         // ═════════════════════════════════════════════════════════════════════
         // BƯỚC 8: Khởi động Đăng CHỈ các kênh đã chọn

@@ -5730,6 +5730,17 @@ def resolve_brand_adspower_id(brand_cfg: dict, platform: str = "") -> str:
     return str(brand_cfg.get("adspower_id") or brand_cfg.get("adspower_profile_id") or "").strip()
 
 
+def _is_brand_skip_shopee(brand_key: str) -> bool:
+    """Kiểm tra kênh có đang bật tùy chọn '🚫 Bỏ Shopee' (không tìm/không gắn link Shopee Affiliate) hay không."""
+    if not brand_key:
+        return False
+    try:
+        bcfg = (load_brands() or {}).get(brand_key)
+        return bool(isinstance(bcfg, dict) and bcfg.get("skip_shopee_search"))
+    except Exception:
+        return False
+
+
 
 
 
@@ -27431,6 +27442,10 @@ def _build_yt_description(
 
 
 
+    if _is_brand_skip_shopee(brand_key):
+        products = []
+        comments_list_yt = []
+
     if not has_aff_link and products:
 
 
@@ -28430,7 +28445,7 @@ def _build_yt_description(
 
 
 
-        if not formatted_items and brand_key != "noi_that_dung_that":
+        if not formatted_items and brand_key != "noi_that_dung_that" and not _is_brand_skip_shopee(brand_key):
 
 
 
@@ -30800,57 +30815,21 @@ def _execute_upload_task(task_id, params):
 
 
 
-    comments_list_fb = get_platform_comments(products, "facebook", brand_key, templates)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    comments_list_yt = get_platform_comments(products, "youtube", brand_key, templates)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    comments_list_ig = get_platform_comments(products, "instagram", brand_key, templates)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-    comments_list_th = get_platform_comments(products, "threads", brand_key, templates)
-
-    comments_list_pin = get_platform_comments(products, "pinterest", brand_key, templates)
+    skip_shopee_flag = _is_brand_skip_shopee(brand_key)
+    if skip_shopee_flag:
+        products = []
+        comments_list = []
+        comments_list_fb = []
+        comments_list_yt = []
+        comments_list_ig = []
+        comments_list_th = []
+        comments_list_pin = []
+    else:
+        comments_list_fb = get_platform_comments(products, "facebook", brand_key, templates)
+        comments_list_yt = get_platform_comments(products, "youtube", brand_key, templates)
+        comments_list_ig = get_platform_comments(products, "instagram", brand_key, templates)
+        comments_list_th = get_platform_comments(products, "threads", brand_key, templates)
+        comments_list_pin = get_platform_comments(products, "pinterest", brand_key, templates)
 
 
 
@@ -32076,7 +32055,7 @@ def _execute_upload_task(task_id, params):
                 "instagram": ig_cmts_win,
                 "threads": comments_list_th or comments_list or [],
                 "facebook": comments_list_fb or comments_list or [],
-                "youtube": comments_list_yt or comments_list or [],
+                "youtube": (["__NO_YT_COMMENT__"] if skip_shopee_flag else (comments_list_yt or comments_list or [])),
                 "pinterest": [pin_link_win] if pin_link_win else (comments_list_pin or comments_list or []),
             }
             win_yt_desc, _, _ = _build_yt_description(
@@ -36080,23 +36059,8 @@ def _execute_upload_task(task_id, params):
 
 
 
-                        # Bình luận YouTube (CHỈ COMMENT ĐIỀU HƯỚNG NẾU KÊNH CÓ LINK MÔ TẢ - KÊNH NÓI THẬT DÙNG THẬT BỎ QUA)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-                        if not yt_publish_at and brand_key != "noi_that_dung_that":
+                        # Bình luận YouTube (CHỈ COMMENT ĐIỀU HƯỚNG NẾU KÊNH CÓ LINK MÔ TẢ - BỎ QUA KÊNH NÓI THẬT DÙNG THẬT & KÊNH BẬT 'BỎ SHOPEE')
+                        if not yt_publish_at and brand_key != "noi_that_dung_that" and not skip_shopee_flag and (yt_injected_urls or comments_list_yt):
 
 
 
@@ -43715,7 +43679,7 @@ def start_manual_adspower_upload():
 
 
 
-                    "youtube": ["📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"],
+                    "youtube": ["__NO_YT_COMMENT__"] if _is_brand_skip_shopee(brand_key) else ["📌 Link sản phẩm mình để ở dưới phần mô tả của video nhé"],
 
 
 
