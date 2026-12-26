@@ -2065,7 +2065,7 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
             sf.write(
                 "#!/bin/bash\n"
                 "export PYTHONIOENCODING=utf-8\n"
-                "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"\n"
+                "export PATH=\"/Library/Frameworks/Python.framework/Versions/3.10/bin:/usr/local/bin:$PATH:/opt/homebrew/bin\"\n"
                 f'echo $$ > "{pid_file}"\n'
                 f'"{cmd_script}" "{batch_dir}" >> "{log_path}" 2>&1\n'
                 'EC=$?\n'
