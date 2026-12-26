@@ -100393,6 +100393,25 @@
   gap: 4px;
   min-width: 65px;
   text-align: center;
+  --step-color: #3b82f6;
+  --step-text: #93c5fd;
+  --step-num-fg: #ffffff;
+  --step-glow: rgba(59, 130, 246, 0.6);
+  --step-bg: rgba(59, 130, 246, 0.22);
+}
+/* Dải màu tiến trình 8 bước: Đỏ (Bước 1) ➔ Cam đỏ ➔ Cam vàng ➔ Vàng ➔ Xanh chanh ➔ Xanh lá non ➔ Xanh lá ➔ Xanh ngọc đậm (Bước 8) */
+.step-node[data-step="1"] { --step-color: #ef4444; --step-text: #fca5a5; --step-num-fg: #ffffff; --step-glow: rgba(239, 68, 68, 0.65); --step-bg: rgba(239, 68, 68, 0.24); }
+.step-node[data-step="2"] { --step-color: #f97316; --step-text: #fdba74; --step-num-fg: #ffffff; --step-glow: rgba(249, 115, 22, 0.65); --step-bg: rgba(249, 115, 22, 0.24); }
+.step-node[data-step="3"] { --step-color: #f59e0b; --step-text: #fcd34d; --step-num-fg: #0f172a; --step-glow: rgba(245, 158, 11, 0.65); --step-bg: rgba(245, 158, 11, 0.24); }
+.step-node[data-step="4"] { --step-color: #eab308; --step-text: #fef08a; --step-num-fg: #0f172a; --step-glow: rgba(234, 179, 8, 0.65); --step-bg: rgba(234, 179, 8, 0.24); }
+.step-node[data-step="5"] { --step-color: #a3e635; --step-text: #d9f99d; --step-num-fg: #0f172a; --step-glow: rgba(163, 230, 53, 0.62); --step-bg: rgba(163, 230, 53, 0.22); }
+.step-node[data-step="6"] { --step-color: #4ade80; --step-text: #bbf7d0; --step-num-fg: #0f172a; --step-glow: rgba(74, 222, 128, 0.62); --step-bg: rgba(74, 222, 128, 0.22); }
+.step-node[data-step="7"] { --step-color: #22c55e; --step-text: #86efac; --step-num-fg: #ffffff; --step-glow: rgba(34, 197, 94, 0.65); --step-bg: rgba(34, 197, 94, 0.24); }
+.step-node[data-step="8"] { --step-color: #10b981; --step-text: #6ee7b7; --step-num-fg: #ffffff; --step-glow: rgba(16, 185, 129, 0.72); --step-bg: rgba(16, 185, 129, 0.26); }
+
+@keyframes faStepActivePulse {
+  0%, 100% { box-shadow: 0 0 10px var(--step-glow), 0 0 0 2px var(--step-bg); }
+  50% { box-shadow: 0 0 18px var(--step-glow), 0 0 0 5px var(--step-bg); }
 }
 .step-num {
   width: 24px;
@@ -100413,24 +100432,28 @@
   font-weight: 600;
   color: #94a3b8;
   white-space: nowrap;
+  transition: color 0.25s ease;
 }
 .step-node.active .step-num {
-  background: #3b82f6;
-  border-color: #60a5fa;
-  color: #ffffff;
-  box-shadow: 0 0 10px rgba(59, 130, 246, 0.6);
+  background: var(--step-color);
+  border-color: #ffffff;
+  color: var(--step-num-fg);
+  transform: scale(1.14);
+  animation: faStepActivePulse 1.6s ease-in-out infinite;
 }
 .step-node.active .step-label {
-  color: #93c5fd;
-  font-weight: 700;
+  color: var(--step-text);
+  font-weight: 800;
 }
 .step-node.done .step-num {
-  background: #10b981;
-  border-color: #34d399;
-  color: #ffffff;
+  background: var(--step-color);
+  border-color: var(--step-text);
+  color: var(--step-num-fg);
+  box-shadow: 0 0 9px var(--step-glow);
 }
 .step-node.done .step-label {
-  color: #6ee7b7;
+  color: var(--step-text);
+  font-weight: 700;
 }
 .step-node[data-step] {
   cursor: pointer;
@@ -100461,25 +100484,93 @@
   line-height: 1.2;
 }
 .step-node.paused .step-num {
-  background: #f59e0b;
-  border-color: #fde68a;
-  color: #0f172a;
-  box-shadow: 0 0 12px rgba(245, 158, 11, 0.75);
+  background: var(--step-color);
+  border: 2px dashed #fde68a;
+  color: var(--step-num-fg);
+  box-shadow: 0 0 12px var(--step-glow);
 }
 .step-node.paused .step-label {
-  color: #fcd34d;
+  color: var(--step-text);
   font-weight: 800;
 }
 .step-connector {
   flex: 1;
-  height: 2px;
+  height: 3px;
+  border-radius: 2px;
   background: rgba(255, 255, 255, 0.1);
   margin: 0 4px;
   position: relative;
   top: -8px;
+  transition: background 0.35s ease, box-shadow 0.35s ease;
 }
 .step-connector.done {
   background: #10b981;
+}
+#autoConn_1.done { background: linear-gradient(90deg, #ef4444, #f97316); box-shadow: 0 0 6px rgba(249, 115, 22, 0.45); }
+#autoConn_2.done { background: linear-gradient(90deg, #f97316, #f59e0b); box-shadow: 0 0 6px rgba(245, 158, 11, 0.45); }
+#autoConn_3.done { background: linear-gradient(90deg, #f59e0b, #eab308); box-shadow: 0 0 6px rgba(234, 179, 8, 0.45); }
+#autoConn_4.done { background: linear-gradient(90deg, #eab308, #a3e635); box-shadow: 0 0 6px rgba(163, 230, 53, 0.45); }
+#autoConn_5.done { background: linear-gradient(90deg, #a3e635, #4ade80); box-shadow: 0 0 6px rgba(74, 222, 128, 0.45); }
+#autoConn_6.done { background: linear-gradient(90deg, #4ade80, #22c55e); box-shadow: 0 0 6px rgba(34, 197, 94, 0.45); }
+#autoConn_7.done { background: linear-gradient(90deg, #22c55e, #10b981); box-shadow: 0 0 6px rgba(16, 185, 129, 0.5); }
+
+/* ĐỒNG BỘ MÀU TỪNG KÊNH & CHIP CHUYỂN NHANH THEO ĐÚNG 8 BƯỚC ĐỎ ➔ XANH DẦN ĐỀU */
+.fa-step-1 { --fa-c: #ef4444; --fa-text: #fca5a5; --fa-bg1: rgba(239, 68, 68, 0.24); --fa-bg2: rgba(239, 68, 68, 0.11); --fa-chip-bg: rgba(239, 68, 68, 0.20); --fa-border: rgba(239, 68, 68, 0.78); --fa-glow: rgba(239, 68, 68, 0.34); }
+.fa-step-2 { --fa-c: #f97316; --fa-text: #fdba74; --fa-bg1: rgba(249, 115, 22, 0.24); --fa-bg2: rgba(249, 115, 22, 0.11); --fa-chip-bg: rgba(249, 115, 22, 0.20); --fa-border: rgba(249, 115, 22, 0.78); --fa-glow: rgba(249, 115, 22, 0.34); }
+.fa-step-3 { --fa-c: #f59e0b; --fa-text: #fcd34d; --fa-bg1: rgba(245, 158, 11, 0.23); --fa-bg2: rgba(245, 158, 11, 0.10); --fa-chip-bg: rgba(245, 158, 11, 0.19); --fa-border: rgba(245, 158, 11, 0.78); --fa-glow: rgba(245, 158, 11, 0.32); }
+.fa-step-4 { --fa-c: #eab308; --fa-text: #fef08a; --fa-bg1: rgba(234, 179, 8, 0.22); --fa-bg2: rgba(234, 179, 8, 0.10); --fa-chip-bg: rgba(234, 179, 8, 0.18); --fa-border: rgba(234, 179, 8, 0.78); --fa-glow: rgba(234, 179, 8, 0.30); }
+.fa-step-5 { --fa-c: #a3e635; --fa-text: #d9f99d; --fa-bg1: rgba(163, 230, 53, 0.21); --fa-bg2: rgba(163, 230, 53, 0.09); --fa-chip-bg: rgba(163, 230, 53, 0.17); --fa-border: rgba(163, 230, 53, 0.76); --fa-glow: rgba(163, 230, 53, 0.28); }
+.fa-step-6 { --fa-c: #4ade80; --fa-text: #bbf7d0; --fa-bg1: rgba(74, 222, 128, 0.21); --fa-bg2: rgba(74, 222, 128, 0.09); --fa-chip-bg: rgba(74, 222, 128, 0.17); --fa-border: rgba(74, 222, 128, 0.78); --fa-glow: rgba(74, 222, 128, 0.30); }
+.fa-step-7 { --fa-c: #22c55e; --fa-text: #86efac; --fa-bg1: rgba(34, 197, 94, 0.23); --fa-bg2: rgba(34, 197, 94, 0.10); --fa-chip-bg: rgba(34, 197, 94, 0.19); --fa-border: rgba(34, 197, 94, 0.80); --fa-glow: rgba(34, 197, 94, 0.32); }
+.fa-step-8 { --fa-c: #10b981; --fa-text: #6ee7b7; --fa-bg1: rgba(16, 185, 129, 0.28); --fa-bg2: rgba(16, 185, 129, 0.13); --fa-chip-bg: rgba(16, 185, 129, 0.24); --fa-border: rgba(52, 211, 153, 0.88); --fa-glow: rgba(16, 185, 129, 0.40); }
+
+.channel-card[class*="fa-step-"],
+.channel-card.collapsed[class*="fa-step-"] {
+  background: linear-gradient(98deg, var(--fa-bg1) 0%, rgba(15, 23, 42, 0.90) 46%, var(--fa-bg2) 100%) !important;
+  border: 1.5px solid var(--fa-border) !important;
+  border-left: 4px solid var(--fa-c) !important;
+  box-shadow: 0 5px 24px var(--fa-glow), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  transition: background 0.35s ease, border-color 0.35s ease, box-shadow 0.35s ease !important;
+}
+.channel-card[class*="fa-step-"]:hover,
+.channel-card.collapsed[class*="fa-step-"]:hover {
+  border-color: var(--fa-text) !important;
+  box-shadow: 0 7px 28px var(--fa-glow), inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
+}
+.jump-chip[class*="fa-step-"] {
+  background: var(--fa-chip-bg) !important;
+  border-color: var(--fa-border) !important;
+  color: var(--fa-text) !important;
+  box-shadow: 0 0 10px var(--fa-glow) !important;
+}
+.jump-chip[class*="fa-step-"] .dot-indicator {
+  background: var(--fa-c) !important;
+  box-shadow: 0 0 7px var(--fa-c) !important;
+}
+.fa-ch-step-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  background: var(--fa-chip-bg, rgba(148, 163, 184, 0.18));
+  border: 1px solid var(--fa-border, rgba(148, 163, 184, 0.45));
+  color: var(--fa-text, #e2e8f0);
+  box-shadow: 0 0 10px var(--fa-glow, transparent);
+  transition: all 0.3s ease;
+}
+.fa-ch-step-badge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fa-c, #94a3b8);
+  box-shadow: 0 0 6px var(--fa-c, #94a3b8);
+  flex-shrink: 0;
 }
 .full-auto-log-msg {
   font-size: 11.5px;
@@ -100488,6 +100579,7 @@
   background: rgba(0, 0, 0, 0.25);
   border-radius: 6px;
   border-left: 3px solid #8b5cf6;
+  transition: border-left-color 0.3s ease;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -103081,6 +103173,8 @@
 
 
                   <h3>{{ b.name }}</h3>
+
+                  <span class="fa-ch-step-badge" id="fa_step_badge_{{ b.key }}" style="display:none;" title="Bước tiến trình Tự Động Hóa 100% (Đỏ ➔ Xanh dần đều)"></span>
 
 
 
@@ -142978,7 +143072,7 @@
 
 
 
-        return;
+        return false;
 
 
 
@@ -143612,6 +143706,8 @@
 
           } catch(e) {}
 
+          return true;
+
         } else {
 
 
@@ -143693,6 +143789,8 @@
 
 
           }
+
+          return false;
 
 
 
@@ -143805,6 +143903,8 @@
 
 
         }
+
+        return false;
 
 
 
@@ -173027,6 +173127,7 @@ ${origRowHtml}
 
 
       if (typeof resetChannelUploadProgress === "function") resetChannelUploadProgress(brandKey);
+      if (typeof setChannelFullAutoStep === "function") setChannelFullAutoStep(brandKey, 0);
 
 
 
@@ -188329,6 +188430,74 @@ ${origRowHtml}
       8: "Đăng Tất Cả"
     };
 
+    const FULL_AUTO_STEP_META = {
+      1: { color: "#ef4444", label: "B1 · Gemini Gen" },
+      2: { color: "#f97316", label: "B2 · Đã có Link Shopee" },
+      3: { color: "#f59e0b", label: "B3 · Đã tạo Batch" },
+      4: { color: "#eab308", label: "B4 · Đã gom Master" },
+      5: { color: "#a3e635", label: "B5 · Đẩy Shopee" },
+      6: { color: "#4ade80", label: "B6 · Đã tải CSV" },
+      7: { color: "#22c55e", label: "B7 · Đã nạp CSV" },
+      8: { color: "#10b981", label: "B8 · Đăng Tất Cả" }
+    };
+
+    window._channelFullAutoSteps = window._channelFullAutoSteps || {};
+    window._channelFullAutoLabels = window._channelFullAutoLabels || {};
+    window._fullAutoHighestStep = 0;
+
+    function setChannelFullAutoStep(brandKey, stepNum, customLabel = "") {
+      if (!brandKey) return;
+      const card = document.getElementById("channel-card-" + brandKey);
+      const chip = document.getElementById("jump_chip_" + brandKey);
+      const badge = document.getElementById("fa_step_badge_" + brandKey);
+      const stepClasses = ["fa-step-1", "fa-step-2", "fa-step-3", "fa-step-4", "fa-step-5", "fa-step-6", "fa-step-7", "fa-step-8"];
+      [card, chip, badge].forEach(el => {
+        if (el) el.classList.remove(...stepClasses);
+      });
+      const n = Number(stepNum) || 0;
+      if (n >= 1 && n <= 8) {
+        const cls = "fa-step-" + n;
+        const meta = FULL_AUTO_STEP_META[n] || { label: "Bước " + n };
+        const text = customLabel || meta.label;
+        window._channelFullAutoSteps[brandKey] = n;
+        window._channelFullAutoLabels[brandKey] = text;
+        if (card) card.classList.add(cls);
+        if (chip) chip.classList.add(cls);
+        if (badge) {
+          badge.classList.add(cls);
+          badge.textContent = text;
+          badge.style.display = "inline-flex";
+          badge.title = `Tiến trình Tự Động Hóa: ${text}`;
+        }
+      } else {
+        delete window._channelFullAutoSteps[brandKey];
+        delete window._channelFullAutoLabels[brandKey];
+        if (badge) {
+          badge.textContent = "";
+          badge.style.display = "none";
+        }
+      }
+    }
+
+    function setChannelsFullAutoStep(brandsOrKeys, stepNum, customLabel = "") {
+      if (!Array.isArray(brandsOrKeys)) return;
+      brandsOrKeys.forEach(item => {
+        const bk = typeof item === "string" ? item : (item && item.key);
+        if (bk) setChannelFullAutoStep(bk, stepNum, customLabel);
+      });
+    }
+
+    function clearAllChannelFullAutoSteps() {
+      const keys = new Set(Object.keys(window._channelFullAutoSteps || {}));
+      if (typeof BRANDS_LIST !== "undefined" && Array.isArray(BRANDS_LIST)) {
+        BRANDS_LIST.forEach(b => { if (b && b.key) keys.add(b.key); });
+      }
+      keys.forEach(bk => setChannelFullAutoStep(bk, 0));
+      window._channelFullAutoSteps = {};
+      window._channelFullAutoLabels = {};
+      window._fullAutoHighestStep = 0;
+    }
+
     function getFullAutoStopAtStep() {
       try {
         const v = parseInt(localStorage.getItem(FULL_AUTO_STOP_STEP_KEY) || "", 10);
@@ -188426,7 +188595,20 @@ ${origRowHtml}
       if (btnClr) btnClr.style.display = "inline-flex";
       const logEl = document.getElementById("fullAutoLogMsg");
       if (logEl) {
+        const metaP = FULL_AUTO_STEP_META[pStep];
+        if (metaP) logEl.style.borderLeftColor = metaP.color;
         logEl.innerHTML = `<span style="color:#fcd34d;font-weight:700;">⏸ ĐANG TẠM DỪNG TẠI BƯỚC ${pStep} (${escapeHtml(pName)}):</span> ${escapeHtml(cp.msg || "Đã xong các bước trước đó — bấm 'Chạy Tiếp' để thực hiện bước này.")}`;
+      }
+      // Khôi phục màu tiến trình của từng kênh khi tạm dừng hoặc F5 tải lại trang
+      if (cp.channelSteps && typeof cp.channelSteps === "object" && Object.keys(cp.channelSteps).length > 0) {
+        Object.keys(cp.channelSteps).forEach(bk => {
+          const st = Number(cp.channelSteps[bk]) || 0;
+          const lbl = (cp.channelLabels && cp.channelLabels[bk]) ? cp.channelLabels[bk] : "";
+          if (st >= 1 && st <= 8) setChannelFullAutoStep(bk, st, lbl);
+        });
+      } else if (Array.isArray(cp.activeKeys) && pStep > 1) {
+        const prevStep = Math.max(1, Math.min(8, pStep - 1));
+        setChannelsFullAutoStep(cp.activeKeys, prevStep);
       }
     }
 
@@ -188436,6 +188618,7 @@ ${origRowHtml}
       } catch (e) {}
       renderFullAutoPausedUi(null);
       if (resetUi) {
+        clearAllChannelFullAutoSteps();
         setFullAutoStep(0, "⏳ Đã xóa trạng thái tạm dừng — sẵn sàng chạy lại từ đầu.");
       }
     }
@@ -188445,6 +188628,8 @@ ${origRowHtml}
       const cp = Object.assign({
         pausedAtStep: stepNum,
         msg: msg || `Đã hoàn tất các bước trước và dừng ngay trước Bước ${stepNum} (${pName}).`,
+        channelSteps: Object.assign({}, window._channelFullAutoSteps || {}),
+        channelLabels: Object.assign({}, window._channelFullAutoLabels || {}),
         updatedAt: new Date().toISOString()
       }, extraState || {});
       saveFullAutoCheckpoint(cp);
@@ -188539,23 +188724,41 @@ ${origRowHtml}
       }
     }
 
-    function setFullAutoStep(stepNum, msg) {
+    function setFullAutoStep(stepNum, msg, opts = {}) {
+      let targetStep = Number(stepNum) || 0;
+      if (targetStep === 0) {
+        window._fullAutoHighestStep = 0;
+      } else if (opts && opts.keepHighest && window._fullAutoHighestStep > targetStep) {
+        targetStep = window._fullAutoHighestStep;
+      } else if (targetStep > (window._fullAutoHighestStep || 0)) {
+        window._fullAutoHighestStep = targetStep;
+      }
       for (let i = 1; i <= 8; i++) {
         const node = document.getElementById("autoStep_" + i);
         const conn = document.getElementById("autoConn_" + i);
         if (node) {
           node.classList.remove("active", "done");
-          if (i < stepNum) node.classList.add("done");
-          else if (i === stepNum) node.classList.add("active");
+          if (targetStep >= 9) {
+            node.classList.add("done");
+          } else if (i < targetStep) {
+            node.classList.add("done");
+          } else if (i === targetStep && targetStep >= 1) {
+            node.classList.add("active");
+          }
         }
         if (conn) {
           conn.classList.remove("done");
-          if (i < stepNum) conn.classList.add("done");
+          if (targetStep >= 9 || i < targetStep) conn.classList.add("done");
         }
       }
       const logEl = document.getElementById("fullAutoLogMsg");
       if (logEl) {
-        logEl.innerHTML = `<span>⏳ ${msg || ""}</span>`;
+        const clamped = Math.max(1, Math.min(8, targetStep >= 9 ? 8 : targetStep));
+        const meta = targetStep >= 1 ? FULL_AUTO_STEP_META[clamped] : null;
+        logEl.style.borderLeftColor = meta ? meta.color : "#8b5cf6";
+        if (msg !== null && msg !== undefined) {
+          logEl.innerHTML = `<span>⏳ ${msg || ""}</span>`;
+        }
       }
     }
 
@@ -188727,6 +188930,32 @@ ${origRowHtml}
       const progBox = document.getElementById("fullAutoProgressBox");
       if (progBox) progBox.style.display = "block";
       renderFullAutoPausedUi(null);
+
+      const notifiedSteps = new Set();
+      const notifyFullAutoStep = (stepKey, title, body, sound = "Glass") => {
+        const k = `${myRunId}_${stepKey}`;
+        if (notifiedSteps.has(k)) return;
+        notifiedSteps.add(k);
+        fetch("/api/notify_desktop", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title, body, sound }),
+        }).catch(() => {});
+      };
+
+      // Nếu chạy mới từ Bước 1 thì reset màu cũ và bật ngay Bước 1 (Đỏ) cho toàn bộ kênh đã chọn
+      if (resumeStep <= 1) {
+        clearAllChannelFullAutoSteps();
+        window._fullAutoHighestStep = 0;
+        setChannelsFullAutoStep(activeBrands, 1, "B1 · Đang quét video...");
+      } else if (resumeCp && resumeCp.channelSteps && typeof resumeCp.channelSteps === "object") {
+        window._fullAutoHighestStep = Math.max(0, resumeStep - 1);
+        Object.keys(resumeCp.channelSteps).forEach(bk => {
+          const st = Number(resumeCp.channelSteps[bk]) || 0;
+          const lbl = (resumeCp.channelLabels && resumeCp.channelLabels[bk]) ? resumeCp.channelLabels[bk] : "";
+          if (st >= 1 && st <= 8) setChannelFullAutoStep(bk, st, lbl);
+        });
+      }
       try {
         checkFullAutoAborted();
 
@@ -188797,6 +189026,7 @@ ${origRowHtml}
             validBrands.push(b);
           } else {
             skippedBrands.push(b);
+            setChannelFullAutoStep(b.key, 0);
             console.log(`[Full Auto] ⏭️ Bỏ qua kênh '${b.name}' (${b.key}) vì không có video để đăng (Thư mục trống hoặc hết video).`);
             const pill = document.getElementById("status_pill_" + b.key);
             if (pill) {
@@ -188926,8 +189156,9 @@ ${origRowHtml}
           if (typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key)) {
             channelOriginLinks[b.key] = [];
             if (typeof renderOriginTags === "function") renderOriginTags(b.key);
+            setChannelFullAutoStep(b.key, 3, "B3 · Bỏ Shopee");
             completedShopeeCount++;
-            setFullAutoStep(3, `⏭️ [${completedShopeeCount}/${totalChannels}] ${b.name}: Đang bật 'Không tìm link Shopee Affiliate' — bỏ qua tìm sản phẩm!`);
+            setFullAutoStep(3, `⏭️ [${completedShopeeCount}/${totalChannels}] ${b.name}: Đang bật 'Không tìm link Shopee Affiliate' — bỏ qua tìm sản phẩm!`, { keepHighest: true });
             return;
           }
 
@@ -188946,8 +189177,9 @@ ${origRowHtml}
                 channelOriginLinks[b.key] = [];
                 if (typeof renderOriginTags === "function") renderOriginTags(b.key);
                 if (typeof applyDistributedChannelToUI === "function") applyDistributedChannelToUI(fbData);
+                setChannelFullAutoStep(b.key, 3, "B3 · Đã lấy CSV cũ");
                 completedShopeeCount++;
-                setFullAutoStep(3, `♻️ [${completedShopeeCount}/${totalChannels}] ${b.name}: ${reasonTxt} ➔ đã tự lấy file CSV từ video đã đăng gần nhất (${fbData.source_video_name}) — bỏ qua tìm Shopee!`);
+                setFullAutoStep(3, `♻️ [${completedShopeeCount}/${totalChannels}] ${b.name}: ${reasonTxt} ➔ đã tự lấy file CSV từ video đã đăng gần nhất (${fbData.source_video_name}) — bỏ qua tìm Shopee!`, { keepHighest: true });
                 return true;
               }
             } catch (eFb) {
@@ -188989,7 +189221,9 @@ ${origRowHtml}
           if (detectedProds.length > 0) {
             const targetProdName = detectedProds[0];
             const fallbackQueries = detectedProds.slice(1, 3);
-            setFullAutoStep(2, `[Tìm Shopee ${curIdx}/${totalChannels}] ${b.name}: Gen xong ➔ đang tìm '${targetProdName.slice(0, 35)}...'`);
+            // Chưa tìm được link Shopee -> kênh vẫn giữ màu Đỏ (Bước 1) cho đến khi tìm được link
+            setChannelFullAutoStep(b.key, 1, "B1 · Đang tìm Shopee...");
+            setFullAutoStep(2, `[Tìm Shopee ${curIdx}/${totalChannels}] ${b.name}: Gen xong ➔ đang tìm '${targetProdName.slice(0, 35)}...'`, { keepHighest: true });
 
             try {
               checkFullAutoAborted();
@@ -189018,7 +189252,9 @@ ${origRowHtml}
           if (foundShopeeLinks.length > 0) {
             channelOriginLinks[b.key] = foundShopeeLinks.slice(0, 3);
             if (typeof renderOriginTags === "function") renderOriginTags(b.key);
-            setFullAutoStep(3, `[Gán Link ${curIdx}/${totalChannels}] ${b.name}: Đang dán ${channelOriginLinks[b.key].length} link gốc Shopee & tạo Batch Custom Links...`);
+            // Đã tìm được link Shopee -> chuyển kênh sang Bước 2 (Cam Đỏ)
+            setChannelFullAutoStep(b.key, 2, `B2 · Đã có ${channelOriginLinks[b.key].length} link`);
+            setFullAutoStep(2, `[Gán Link ${curIdx}/${totalChannels}] ${b.name}: Đã có ${channelOriginLinks[b.key].length} link gốc Shopee ➔ chuẩn bị tạo Batch...`, { keepHighest: true });
           } else {
             // CHỈ fallback sang kho link của kênh nếu AI khớp CHÍNH XÁC (matched === true && score >= 80), tối đa 3 link!
             // TUYỆT ĐỐI KHÔNG lấy lại link cũ của video trước!
@@ -189032,23 +189268,35 @@ ${origRowHtml}
             if (aiFallbackLinks.length > 0) {
               channelOriginLinks[b.key] = aiFallbackLinks.slice(0, 3);
               if (typeof renderOriginTags === "function") renderOriginTags(b.key);
-              setFullAutoStep(3, `[Kênh ${curIdx}/${totalChannels}] ${b.name}: Dùng ${channelOriginLinks[b.key].length} link khớp chính xác từ kho để tạo Batch Custom Links.`);
+              setChannelFullAutoStep(b.key, 2, `B2 · Khớp ${channelOriginLinks[b.key].length} link kho`);
+              setFullAutoStep(2, `[Kênh ${curIdx}/${totalChannels}] ${b.name}: Dùng ${channelOriginLinks[b.key].length} link khớp chính xác từ kho để tạo Batch Custom Links.`, { keepHighest: true });
             } else {
               channelOriginLinks[b.key] = [];
               if (typeof renderOriginTags === "function") renderOriginTags(b.key);
               const copiedAfterSearch = await _tryCopyLatestPublishedCsv("Không tìm thấy sản phẩm trên Shopee");
               if (copiedAfterSearch) return;
-              setFullAutoStep(3, `⚠️ [Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee & chưa có CSV video đã đăng cũ!`);
+              // Chưa có link & chưa có xlsx/csv -> giữ nguyên màu Đỏ (Bước 1)
+              setChannelFullAutoStep(b.key, 1, "B1 · Chưa có link");
+              setFullAutoStep(2, `⚠️ [Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee & chưa có CSV video đã đăng cũ!`, { keepHighest: true });
             }
           }
 
+          let batchCreatedOk = false;
           if (!window._fullAutoSkipBatchGen && channelOriginLinks[b.key] && channelOriginLinks[b.key].length > 0 && typeof generateBatchCustomLinks === "function") {
             try {
               checkFullAutoAborted();
-              await generateBatchCustomLinks(b.key);
+              setFullAutoStep(3, `[Tạo Batch ${curIdx}/${totalChannels}] ${b.name}: Đang tạo file Batch Custom Links (.xlsx)...`, { keepHighest: true });
+              batchCreatedOk = Boolean(await generateBatchCustomLinks(b.key));
               checkFullAutoAborted();
+              if (batchCreatedOk) {
+                // Tạo file Batch (.xlsx) thành công -> chuyển kênh sang Bước 3 (Cam Vàng)
+                setChannelFullAutoStep(b.key, 3, "B3 · Đã tạo Batch");
+              } else {
+                setChannelFullAutoStep(b.key, 2, "B2 · Lỗi tạo Batch");
+              }
             } catch (e) {
               if (window._abortFullAutoPipeline) throw e;
+              setChannelFullAutoStep(b.key, 2, "B2 · Lỗi tạo Batch");
               console.warn(`Lỗi tạo Batch Custom Links kênh ${b.key}:`, e);
             }
           }
@@ -189064,25 +189312,14 @@ ${origRowHtml}
           }
 
           completedShopeeCount++;
-          setFullAutoStep(3, `[Xong Kênh ${completedShopeeCount}/${totalChannels}] ${b.name}: Đã xong AI + Shopee + Batch (các kênh khác vẫn tiếp tục song song)!`);
+          setFullAutoStep(batchCreatedOk ? 3 : 2, `[Xong Kênh ${completedShopeeCount}/${totalChannels}] ${b.name}: ${batchCreatedOk ? "Đã xong AI + Shopee + Batch (.xlsx)" : "Đã xong kiểm tra Shopee"} (các kênh khác vẫn tiếp tục song song)!`, { keepHighest: true });
           await sleepWithAbort(400);
-        };
-
-        const notifiedSteps = new Set();
-        const notifyFullAutoStep = (stepKey, title, body, sound = "Glass") => {
-          const k = `${myRunId}_${stepKey}`;
-          if (notifiedSteps.has(k)) return;
-          notifiedSteps.add(k);
-          fetch("/api/notify_desktop", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title, body, sound }),
-          }).catch(() => {});
         };
 
         if (stopAtStep === 1) {
           pauseFullAutoAtStep(1, { activeKeys: activeBrands.map(b => b.key) }, `Đã quét video sẵn sàng cho ${activeBrands.length} kênh — tạm dừng trước Bước 1 (Gemini Gen).`);
         }
+        setChannelsFullAutoStep(activeBrands, 1, "B1 · Đang Gen AI");
         setFullAutoStep(1, `⚡ Đang chạy đồng thời ${activeBrands.length} kênh: Kênh nào Gemini Gen xong sẽ chạy tiếp Tìm Shopee & Batch ngay không cần đợi nhau!`);
         const skipBatchInStep2 = (stopAtStep === 3);
         if (stopAtStep === 2) {
@@ -189094,7 +189331,10 @@ ${origRowHtml}
               checkFullAutoAborted(myRunId);
               if (aiRes && aiRes.success) {
                 completedGenCount++;
-                setFullAutoStep(1, `⚡ '${b.name}' đã Gen AI xong (${completedGenCount}/${totalChannels})!`);
+                setChannelFullAutoStep(b.key, 1, "B1 · Đã Gen AI");
+                setFullAutoStep(1, `⚡ '${b.name}' đã Gen AI xong (${completedGenCount}/${totalChannels})!`, { keepHighest: true });
+              } else {
+                setChannelFullAutoStep(b.key, 1, "B1 · Lỗi Gen AI");
               }
             }
           }));
@@ -189109,11 +189349,13 @@ ${origRowHtml}
             const aiRes = await executeChannelAiGenWithRetry(b);
             checkFullAutoAborted(myRunId);
             if (!aiRes || !aiRes.success) {
+              setChannelFullAutoStep(b.key, 1, "B1 · Lỗi Gen AI");
               console.warn(`[Full Auto] Bỏ qua các bước tiếp theo cho kênh '${b.name}' vì AI Gen thất bại.`);
               return;
             }
             completedGenCount++;
-            setFullAutoStep(1, `⚡ '${b.name}' đã Gen AI xong (${completedGenCount}/${totalChannels}) ➔ Đẩy ngay sang bước Tìm Shopee & Batch!`);
+            setChannelFullAutoStep(b.key, 1, "B1 · Chờ tìm Shopee");
+            setFullAutoStep(1, `⚡ '${b.name}' đã Gen AI xong (${completedGenCount}/${totalChannels}) ➔ Đẩy ngay sang bước Tìm Shopee & Batch!`, { keepHighest: true });
             if (completedGenCount >= channelsToGenSet.size && channelsToGenSet.size > 0) {
               notifyFullAutoStep("step1", "✅ Xong Bước 1: Gemini Gen", `Đã Gen AI xong cho ${completedGenCount}/${channelsToGenSet.size} kênh!`);
             }
@@ -189140,12 +189382,14 @@ ${origRowHtml}
               if (typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key)) {
                 channelOriginLinks[b.key] = [];
                 if (typeof renderOriginTags === "function") renderOriginTags(b.key);
-                setFullAutoStep(2, `⏭️ [Bỏ qua Shopee] ${b.name}: Đang bật 'Không tìm link Shopee Affiliate'`);
+                setChannelFullAutoStep(b.key, 3, "B3 · Bỏ Shopee");
+                setFullAutoStep(2, `⏭️ [Bỏ qua Shopee] ${b.name}: Đang bật 'Không tìm link Shopee Affiliate'`, { keepHighest: true });
                 continue;
               }
               const detectedProds = _channelAiDetectedProducts[b.key] || [];
               if (detectedProds.length > 0) {
-                setFullAutoStep(2, `[Tìm Shopee] ${b.name}: Đang tìm '${detectedProds[0].slice(0, 35)}...'`);
+                setChannelFullAutoStep(b.key, 1, "B1 · Đang tìm Shopee...");
+                setFullAutoStep(2, `[Tìm Shopee] ${b.name}: Đang tìm '${detectedProds[0].slice(0, 35)}...'`, { keepHighest: true });
                 const searchRes = await fetch("/api/auto_search_shopee_product", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
@@ -189156,13 +189400,18 @@ ${origRowHtml}
                 if (searchData.success && searchData.links && searchData.links.length > 0) {
                   channelOriginLinks[b.key] = searchData.links.slice(0, 3);
                   if (typeof renderOriginTags === "function") renderOriginTags(b.key);
+                  setChannelFullAutoStep(b.key, 2, `B2 · Đã có ${channelOriginLinks[b.key].length} link`);
+                } else {
+                  setChannelFullAutoStep(b.key, 1, "B1 · Chưa có link");
                 }
               }
               if (stopAtStep === 3) continue;
             }
             if (channelOriginLinks[b.key] && channelOriginLinks[b.key].length > 0 && typeof generateBatchCustomLinks === "function") {
-              setFullAutoStep(3, `[Tạo Batch] ${b.name}: Đang tạo Batch Custom Links...`);
-              await generateBatchCustomLinks(b.key);
+              setFullAutoStep(3, `[Tạo Batch] ${b.name}: Đang tạo Batch Custom Links...`, { keepHighest: true });
+              const okBatch = Boolean(await generateBatchCustomLinks(b.key));
+              if (okBatch) setChannelFullAutoStep(b.key, 3, "B3 · Đã tạo Batch");
+              else setChannelFullAutoStep(b.key, 2, "B2 · Lỗi tạo Batch");
             }
           }
           if (stopAtStep === 3) {
@@ -189202,7 +189451,18 @@ ${origRowHtml}
         let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFilePath : "";
         let batchFolder = (resumeCp && resumeCp.batchFolder) ? resumeCp.batchFolder : "";
         let downloadedCsvPath = (resumeCp && resumeCp.downloadedCsvPath) ? resumeCp.downloadedCsvPath : "";
+        const _getMasterReadyKeys = () => activeBrands
+          .filter(b => {
+            const st = Number((window._channelFullAutoSteps || {})[b.key]) || 0;
+            const hasLinks = Array.isArray(channelOriginLinks[b.key]) && channelOriginLinks[b.key].length > 0;
+            const isSkip = typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key);
+            const usedFb = !!(window._channelFallbackCsvApplied && window._channelFallbackCsvApplied[b.key]);
+            return st >= 3 || hasLinks || isSkip || usedFb;
+          })
+          .map(b => b.key);
+
         if (nonSkipShopeeBrands.length === 0) {
+          setChannelsFullAutoStep(activeBrands, 7, "B7 · Sẵn sàng đăng");
           setFullAutoStep(7, `⏭️ Toàn bộ ${activeBrands.length} kênh đã sẵn sàng (Bỏ Shopee hoặc đã tự nạp CSV từ video đã đăng gần nhất) — chuyển thẳng sang Đăng video!`);
           notifyFullAutoStep("step4_7_skip", "⏭️ Bỏ qua bước Shopee", `Tất cả ${activeBrands.length} kênh đã sẵn sàng — chuyển thẳng sang Bước 8 (Đăng)!`);
         } else {
@@ -189243,6 +189503,8 @@ ${origRowHtml}
 
         masterFilePath = masterData.file_path;
         batchFolder = masterData.batch_folder;
+        // Gom Master thành công -> chuyển các kênh có link / sẵn sàng sang Bước 4 (Màu Vàng)
+        setChannelsFullAutoStep(_getMasterReadyKeys(), 4, "B4 · Đã gom Master");
         setFullAutoStep(4, `✅ Đã tạo file Master thành công trong thư mục: ${masterData.batch_folder_name || 'Batch'}`);
         notifyFullAutoStep("step4", "✅ Xong Bước 4: Gom Master (.xlsx)", `Đã tạo file Master trong thư mục: ${masterData.batch_folder_name || 'Batch'}`);
         await sleepWithAbort(1200);
@@ -189262,6 +189524,7 @@ ${origRowHtml}
         }
         let _unusedDownloadedCsvPath = downloadedCsvPath;
         if (resumeStep <= 6) {
+        setChannelsFullAutoStep(_getMasterReadyKeys(), 5, "B5 · Đẩy Shopee");
         setFullAutoStep(5, "Đang mở Shopee Affiliate & tự động tải file Master lên hệ thống...");
 
         const uploadRes = await fetch("/api/auto_upload_master_and_get_csv", {
@@ -189280,6 +189543,7 @@ ${origRowHtml}
         }
 
         downloadedCsvPath = uploadData.csv_path;
+        setChannelsFullAutoStep(_getMasterReadyKeys(), 6, "B6 · Đã tải CSV");
         setFullAutoStep(6, `✅ Shopee đã xuất file thành công! Đã lưu CSV vào folder: ${uploadData.file_name}`);
         notifyFullAutoStep("step5_6", "✅ Xong Bước 5 & 6: Upload & Tải CSV Shopee", `Đã tải xong file CSV: ${uploadData.file_name || 'AffiliateBatchCustomLinks.csv'}`);
         await sleepWithAbort(1200);
@@ -189323,9 +189587,14 @@ ${origRowHtml}
           throw new Error(distData.message || "Lỗi nạp file CSV Shopee tổng!");
         }
 
+        const distributedBrandKeys = new Set();
         if (Array.isArray(distData.distributed_channels) && distData.distributed_channels.length > 0) {
           distData.distributed_channels.forEach(ch => {
             applyDistributedChannelToUI(ch);
+            if (ch && ch.brand_key) {
+              distributedBrandKeys.add(ch.brand_key);
+              setChannelFullAutoStep(ch.brand_key, 7, "B7 · Đã nạp CSV");
+            }
           });
         } else if (distData.channels && typeof distData.channels === "object") {
           Object.keys(distData.channels).forEach(bk => {
@@ -189337,8 +189606,18 @@ ${origRowHtml}
               custom_links: cInfo.custom_links || [],
               count: cInfo.count || (cInfo.custom_links ? cInfo.custom_links.length : 0)
             });
+            distributedBrandKeys.add(bk);
+            setChannelFullAutoStep(bk, 7, "B7 · Đã nạp CSV");
           });
         }
+        // Các kênh Bỏ Shopee hoặc đã tự lấy CSV video cũ cũng lên Bước 7 (Xanh Lá)
+        activeBrands.forEach(b => {
+          if (distributedBrandKeys.has(b.key)) return;
+          const isSkip = typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key);
+          const usedFb = !!(window._channelFallbackCsvApplied && window._channelFallbackCsvApplied[b.key]);
+          if (isSkip) setChannelFullAutoStep(b.key, 7, "B7 · Bỏ Shopee");
+          else if (usedFb) setChannelFullAutoStep(b.key, 7, "B7 · Đã có CSV cũ");
+        });
         if (typeof updateMasterReadyCount === "function") updateMasterReadyCount();
         if (typeof updateMasterShopeeBatchCount === "function") updateMasterShopeeBatchCount();
 
@@ -189362,6 +189641,7 @@ ${origRowHtml}
           }, `Đã nạp xong CSV Shopee cho ${activeKeysList.length} kênh — tạm dừng trước Bước 8 (Đăng Tất Cả). Bấm 'Chạy Tiếp' để bắt đầu đăng!`);
         }
         clearFullAutoCheckpoint(false);
+        setChannelsFullAutoStep(activeKeysList, 8, "B8 · Đang Đăng");
         setFullAutoStep(8, `🚀 Đã sẵn sàng! Đang tự động kích hoạt đăng cho ${activeKeysList.length} kênh đã chọn...`);
         await sleepWithAbort(1000);
 
@@ -189371,8 +189651,12 @@ ${origRowHtml}
           await startBatchUploadAll(activeKeysList);
         }
 
+        // Hoàn tất toàn bộ 8 bước: sáng hết dải Đỏ ➔ Xanh Ngọc trên thanh tiến trình & tất cả kênh
+        setChannelsFullAutoStep(activeKeysList, 8, "B8 · Đã kích hoạt Đăng");
+        setFullAutoStep(9, null);
         const logEl = document.getElementById("fullAutoLogMsg");
         if (logEl) {
+          logEl.style.borderLeftColor = "#10b981";
           logEl.innerHTML = `<span>🎉 <strong>HOÀN TẤT 100% QUY TRÌNH!</strong> Hệ thống đang tiến hành đăng video cho ${activeKeysList.length} kênh đã chọn!</span> <button type="button" onclick="cancelFullAutoPipeline()" style="margin-left:10px;padding:3px 10px;border-radius:6px;border:1px solid rgba(239,68,68,0.6);background:rgba(239,68,68,0.22);color:#fecaca;font-size:11.5px;font-weight:700;cursor:pointer;">🛑 Hủy Toàn Bộ Đang Đăng</button>`;
         }
         notifyFullAutoStep("step8", "🎉 Xong Bước 8: Đã kích hoạt Đăng Tất Cả", `Hoàn tất 100% quy trình A→Z! Đang đăng video cho ${activeKeysList.length} kênh.`);
@@ -189422,6 +189706,9 @@ ${origRowHtml}
     window.toggleFullAutoStopAtStep = toggleFullAutoStopAtStep;
     window.clearFullAutoCheckpoint = clearFullAutoCheckpoint;
     window.setFullAutoStep = setFullAutoStep;
+    window.setChannelFullAutoStep = setChannelFullAutoStep;
+    window.setChannelsFullAutoStep = setChannelsFullAutoStep;
+    window.clearAllChannelFullAutoSteps = clearAllChannelFullAutoSteps;
     window.openFullAutoChannelModal = openFullAutoChannelModal;
     window.selectOnlyChannelsWithVideos = selectOnlyChannelsWithVideos;
 
