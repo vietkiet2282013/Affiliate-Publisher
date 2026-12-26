@@ -101656,7 +101656,7 @@
         <div style="min-width:0;overflow:hidden;background:rgba(15,23,42,0.88);border:1px solid rgba(148,163,184,0.16);border-radius:14px;padding:16px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
             <h3 style="margin:0;font-size:15px;color:#f8fafc;">📺 Chọn Kênh Cần Tải Video (Ưu tiên ít video short chưa đăng)</h3>
-            <button type="button" onclick="loadDouyinAutoChannels(true)" style="padding:5px 10px;border-radius:7px;border:1px solid rgba(148,163,184,0.25);background:transparent;color:#94a3b8;font-size:12px;cursor:pointer;">🔄 Làm mới</button>
+            <button type="button" id="btnRefreshDlChannels" onclick="loadDouyinAutoChannels(true, this)" style="padding:5px 10px;border-radius:7px;border:1px solid rgba(148,163,184,0.25);background:transparent;color:#94a3b8;font-size:12px;cursor:pointer;transition:all .15s ease;">🔄 Làm mới</button>
           </div>
           <div id="dlChannelListContainer" style="max-height:560px;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:8px;">
             <div style="color:#94a3b8;font-size:13px;">Đang tải danh sách kênh...</div>
@@ -290763,13 +290763,33 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
     }
   }
 
-  async function loadDouyinAutoChannels(forceRefresh = false) {
+  async function loadDouyinAutoChannels(forceRefresh = false, btnEl = null) {
     const box = document.getElementById("dlChannelListContainer");
     if (!box) return;
+    const targetBtn = btnEl || document.getElementById("btnRefreshDlChannels");
+    if (forceRefresh && targetBtn) {
+      targetBtn.disabled = true;
+      targetBtn.style.opacity = "0.75";
+      targetBtn.style.color = "#38bdf8";
+      targetBtn.style.borderColor = "rgba(56,189,248,0.55)";
+      targetBtn.textContent = "⏳ Đang làm mới...";
+      box.style.opacity = "0.6";
+      box.style.transition = "opacity 0.15s ease";
+    }
+    const prevChecked = new Set(Array.from(document.querySelectorAll(".dl-ch-cb:checked")).map(cb => cb.value));
+    const prevCounts = {};
+    document.querySelectorAll(".dl-ch-count").forEach(inp => {
+      if (inp.dataset && inp.dataset.brand) prevCounts[inp.dataset.brand] = inp.value;
+    });
+    let okRefresh = false;
     try {
-      const url = forceRefresh ? "/api/douyin-auto/channels?refresh=1" : "/api/douyin-auto/channels";
+      const url = forceRefresh ? `/api/douyin-auto/channels?refresh=1&_t=${Date.now()}` : `/api/douyin-auto/channels?_t=${Date.now()}`;
       const res = await fetch(url).then(r => r.json());
-      if (!res.success) return;
+      if (!res.success) {
+        if (forceRefresh && typeof showToast === "function") showToast("❌ " + (res.message || "Không thể làm mới danh sách kênh"), "error");
+        return;
+      }
+      okRefresh = true;
       const sel = document.getElementById("vietCheckBrandSelect");
       if (sel) {
         const prevVal = sel.value || "";
@@ -290784,6 +290804,8 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
       box.innerHTML = (res.channels || []).map(ch => {
         const cnt = Number(ch.unposted_short_count || 0);
         const shorts = Array.isArray(ch.unposted_short_videos) ? ch.unposted_short_videos : [];
+        const isChk = prevChecked.has(ch.brand_key) ? "checked" : "";
+        const chVal = prevCounts[ch.brand_key] !== undefined ? prevCounts[ch.brand_key] : defCnt;
         const badgeColor = cnt <= 3 ? "#f87171" : (cnt <= 5 ? "#fbbf24" : "#34d399");
         const badgeBg = cnt <= 3 ? "rgba(248,113,113,0.12)" : (cnt <= 5 ? "rgba(251,191,36,0.12)" : "rgba(52,211,153,0.12)");
         const badgeBorder = cnt <= 3 ? "rgba(248,113,113,0.35)" : (cnt <= 5 ? "rgba(251,191,36,0.35)" : "rgba(52,211,153,0.35)");
@@ -290805,7 +290827,7 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
           <div style="padding:10px 12px;background:rgba(30,41,59,0.65);border:1px solid rgba(148,163,184,0.16);border-radius:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
               <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;min-width:0;">
-                <input type="checkbox" class="dl-ch-cb" value="${ch.brand_key}" style="width:18px;height:18px;accent-color:#0ea5e9;flex-shrink:0;">
+                <input type="checkbox" class="dl-ch-cb" value="${ch.brand_key}" ${isChk} style="width:18px;height:18px;accent-color:#0ea5e9;flex-shrink:0;">
                 <div style="min-width:0;flex:1;">
                   <div style="font-weight:600;font-size:13px;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escHtml(ch.brand_name)}</div>
                   <div style="font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:3px;">
@@ -290820,7 +290842,7 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
               </label>
               <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                 <span style="font-size:11px;color:#94a3b8;">SL:</span>
-                <input type="number" class="dl-ch-count" data-brand="${ch.brand_key}" value="${defCnt}" min="1" max="100" style="width:54px;padding:4px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:#0f172a;color:#fff;font-size:12px;text-align:center;">
+                <input type="number" class="dl-ch-count" data-brand="${ch.brand_key}" value="${chVal}" min="1" max="100" style="width:54px;padding:4px 6px;border-radius:6px;border:1px solid rgba(148,163,184,0.3);background:#0f172a;color:#fff;font-size:12px;text-align:center;">
               </div>
             </div>
             <div id="dl_unposted_shorts_${ch.brand_key}" style="display:none;flex-direction:column;gap:4px;margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.2);max-height:190px;overflow-y:auto;">
@@ -290828,8 +290850,32 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
             </div>
           </div>`;
       }).join("");
+      if (forceRefresh && typeof showToast === "function") {
+        showToast(`✅ Đã làm mới danh sách ${(res.channels || []).length} kênh!`, "success");
+      }
     } catch (e) {
       box.innerHTML = `<div style="color:#f87171;font-size:13px;">Lỗi tải danh sách kênh: ${e.message}</div>`;
+      if (forceRefresh && typeof showToast === "function") showToast("❌ Lỗi làm mới danh sách kênh: " + e.message, "error");
+    } finally {
+      box.style.opacity = "1";
+      if (forceRefresh && targetBtn) {
+        targetBtn.disabled = false;
+        targetBtn.style.opacity = "1";
+        if (okRefresh) {
+          targetBtn.textContent = "✅ Đã cập nhật!";
+          targetBtn.style.color = "#34d399";
+          targetBtn.style.borderColor = "rgba(52,211,153,0.55)";
+          setTimeout(() => {
+            targetBtn.textContent = "🔄 Làm mới";
+            targetBtn.style.color = "#94a3b8";
+            targetBtn.style.borderColor = "rgba(148,163,184,0.25)";
+          }, 1200);
+        } else {
+          targetBtn.textContent = "🔄 Làm mới";
+          targetBtn.style.color = "#94a3b8";
+          targetBtn.style.borderColor = "rgba(148,163,184,0.25)";
+        }
+      }
     }
   }
 
