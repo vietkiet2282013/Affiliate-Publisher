@@ -5741,6 +5741,140 @@ def _is_brand_skip_shopee(brand_key: str) -> bool:
         return False
 
 
+def _copy_latest_published_csv_to_video_folder(brand_key: str, target_video_path: str) -> dict:
+    """
+    Khi video không nhận diện được sản phẩm (hoặc tìm Shopee ra 0 link), tự động tìm file CSV affiliate
+    trong thư mục video ĐÃ ĐĂNG gần nhất của kênh và copy thẳng vào thư mục video hiện tại
+    (kèm ảnh product_* nếu có) để dùng đăng ngay mà không cần tìm Shopee / tạo batch .xlsx.
+    """
+    if not brand_key or not target_video_path:
+        return {"success": False, "message": "Thiếu brand_key hoặc đường dẫn video."}
+    if _is_brand_skip_shopee(brand_key):
+        return {"success": False, "skipped": True, "message": "Kênh đang bật 'Bỏ Shopee'."}
+
+    raw_v = str(target_video_path).strip().strip('"').strip("'")
+    target_dir = raw_v if os.path.isdir(raw_v) else os.path.dirname(raw_v)
+    if not target_dir or not os.path.isdir(target_dir):
+        return {"success": False, "message": f"Thư mục video không tồn tại: {target_dir}"}
+
+    dest_csv = os.path.join(target_dir, "AffiliateBatchCustomLinks.csv")
+
+    # Nếu thư mục video đích đã có sẵn file CSV hợp lệ -> dùng luôn, không cần copy đè
+    existing_csvs = [
+        os.path.join(target_dir, f)
+        for f in os.listdir(target_dir)
+        if f.lower().endswith(".csv") and os.path.isfile(os.path.join(target_dir, f))
+    ]
+    source_dir_used = target_dir
+    reused_existing = False
+    if existing_csvs:
+        existing_csvs.sort(key=lambda p: (0 if "customlink" in os.path.basename(p).lower() else 1, -os.path.getmtime(p)))
+        cand_prods = parse_link_file(existing_csvs[0]) or []
+        if cand_prods:
+            dest_csv = existing_csvs[0]
+            reused_existing = True
+
+    if not reused_existing:
+        brands = load_brands() or {}
+        bdata = brands.get(brand_key) or {}
+        brand_folder = bdata.get("folder") or bdata.get("name") or brand_key
+        ch_path = brand_folder if os.path.isabs(str(brand_folder)) else os.path.join(AFFILIATE_ROOT, str(brand_folder))
+        if not os.path.isdir(ch_path):
+            return {"success": False, "message": f"Không tìm thấy thư mục kênh: {ch_path}"}
+
+        # Tìm thư mục 'video đã đăng' của kênh
+        pub_dirs = []
+        for root, dirs, _ in os.walk(ch_path):
+            for d in dirs:
+                dl = d.lower()
+                if "đã đăng" in dl or "da dang" in dl:
+                    pub_dirs.append(os.path.join(root, d))
+        if not pub_dirs:
+            return {"success": False, "message": f"Kênh '{bdata.get('name', brand_key)}' chưa có thư mục 'video đã đăng'."}
+
+        # Quét toàn bộ file CSV trong 'video đã đăng', ưu tiên mới nhất (mtime giảm dần)
+        csv_candidates = []
+        for pdir in pub_dirs:
+            for root, _, files in os.walk(pdir):
+                if root == pdir:
+                    continue
+                if os.path.abspath(root) == os.path.abspath(target_dir):
+                    continue
+                for f in files:
+                    fl = f.lower()
+                    if not fl.endswith(".csv"):
+                        continue
+                    fp = os.path.join(root, f)
+                    try:
+                        mt = os.path.getmtime(fp)
+                        prio = 0 if "customlink" in fl else 1
+                        csv_candidates.append((mt, -prio, fp, root))
+                    except Exception:
+                        pass
+
+        csv_candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        chosen_csv = None
+        chosen_root = None
+        for _, _, fp, rdir in csv_candidates:
+            try:
+                p_list = parse_link_file(fp) or []
+                if p_list:
+                    chosen_csv = fp
+                    chosen_root = rdir
+                    break
+            except Exception:
+                continue
+
+        if not chosen_csv:
+            return {"success": False, "message": f"Chưa tìm thấy file CSV affiliate hợp lệ nào trong 'video đã đăng' của kênh '{bdata.get('name', brand_key)}'."}
+
+        import shutil as _shutil
+        _shutil.copyfile(chosen_csv, dest_csv)
+        source_dir_used = chosen_root
+        # Copy thêm ảnh product_* (nếu có) để Zalo Video gắn ảnh sản phẩm mượt mà
+        try:
+            for fn in os.listdir(chosen_root):
+                fl = fn.lower()
+                if fl.startswith("product_") and fl.endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    src_img = os.path.join(chosen_root, fn)
+                    dst_img = os.path.join(target_dir, fn)
+                    if os.path.isfile(src_img) and not os.path.exists(dst_img):
+                        _shutil.copyfile(src_img, dst_img)
+        except Exception:
+            pass
+
+    parsed_products = parse_link_file(dest_csv) or []
+    tag_lines = []
+    for p in parsed_products:
+        plat = p.get("platform") or ""
+        link = p.get("link") or ""
+        if plat and link:
+            tag_lines.append(f"{plat}: {link}")
+        elif link:
+            tag_lines.append(link)
+
+    src_label = os.path.basename(source_dir_used)
+    msg = (
+        f"✅ Đã dùng sẵn file CSV có trong folder video ({len(parsed_products)} link)."
+        if reused_existing
+        else f"♻️ Không tìm thấy sản phẩm mới — đã tự copy file CSV từ video đã đăng gần nhất ({src_label}) vào folder video ({len(parsed_products)} link)!"
+    )
+    return {
+        "success": True,
+        "brand_key": brand_key,
+        "csv_path": dest_csv,
+        "file_path": dest_csv,
+        "source_folder": source_dir_used,
+        "source_video_name": src_label,
+        "reused_existing": reused_existing,
+        "count": len(parsed_products),
+        "products": parsed_products,
+        "custom_links": parsed_products,
+        "tag_lines": tag_lines,
+        "message": msg,
+    }
+
+
 
 
 
@@ -30825,6 +30959,15 @@ def _execute_upload_task(task_id, params):
         comments_list_th = []
         comments_list_pin = []
     else:
+        if not products and video_path:
+            try:
+                _fb_csv = _copy_latest_published_csv_to_video_folder(brand_key, video_path)
+                if _fb_csv.get("success") and _fb_csv.get("csv_path"):
+                    products = load_all_products_from_input(_fb_csv["csv_path"]) or _fb_csv.get("products") or []
+                    comments_list = format_affiliate_comments(products, brand_key, templates)
+                    task["logs"].append(f"  {_fb_csv.get('message')}")
+            except Exception as _e_fbcsv:
+                task["logs"].append(f"  ⚠️ Không thể tự lấy CSV từ video đã đăng gần nhất: {_e_fbcsv}")
         comments_list_fb = get_platform_comments(products, "facebook", brand_key, templates)
         comments_list_yt = get_platform_comments(products, "youtube", brand_key, templates)
         comments_list_ig = get_platform_comments(products, "instagram", brand_key, templates)
@@ -69264,11 +69407,22 @@ Hãy trả về KẾT QUẢ THEO ĐỊNH DẠNG JSON DUY NHẤT (TUYỆT ĐỐI 
         except Exception:
             pass
 
+        fallback_csv_info = None
+        if not (detected_products or []) and brand_key and target_save_dir and not _is_brand_skip_shopee(brand_key):
+            try:
+                _fb_res = _copy_latest_published_csv_to_video_folder(brand_key, target_save_dir)
+                if _fb_res.get("success"):
+                    fallback_csv_info = _fb_res
+                    print(f"  ♻️ [Analyze Video] {_fb_res.get('message')}")
+            except Exception as _e_afb:
+                print(f"  ⚠️ [Analyze Video] Lỗi tự copy CSV fallback: {_e_afb}")
+
         return jsonify({
             "success": True,
             "options": options,
             "detected_products": detected_products,
             "matched_affiliate_products": matched_affiliate_products,
+            "fallback_csv_info": fallback_csv_info,
             "title": default_opt.get("title", ""),
             "description": default_opt.get("description", ""),
             "hashtags": default_opt.get("hashtags", []),
@@ -88530,6 +88684,19 @@ def sync_video_product_to_folder():
     except Exception as e:
         return jsonify({"success": False, "message": f"Lỗi đồng bộ sản phẩm: {str(e)}"}), 500
 
+
+
+@app.route("/api/copy_latest_published_csv", methods=["POST"])
+def api_copy_latest_published_csv():
+    """Tự động copy file CSV affiliate từ video đã đăng gần nhất của kênh vào thư mục video hiện tại."""
+    try:
+        data = request.get_json(silent=True) or request.json or {}
+        brand_key = (data.get("brand_key") or "").strip()
+        video_path = (data.get("video_path") or "").strip()
+        res = _copy_latest_published_csv_to_video_folder(brand_key, video_path)
+        return jsonify(res), (200 if res.get("success") else 404)
+    except Exception as e:
+        return jsonify({"success": False, "message": f"Lỗi copy CSV video gần nhất: {e}"}), 500
 
 
 @app.route("/api/load_folder_link_file", methods=["POST"])

@@ -170400,37 +170400,20 @@ ${origRowHtml}
 
 
           if (d.detected_products !== undefined) {
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
             renderAiDetectedProducts(brandKey, d.detected_products, d.matched_affiliate_products);
+          }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+          window._channelFallbackCsvApplied = window._channelFallbackCsvApplied || {};
+          if (d.fallback_csv_info && d.fallback_csv_info.success && d.fallback_csv_info.csv_path) {
+            window._channelFallbackCsvApplied[brandKey] = d.fallback_csv_info.csv_path;
+            if (typeof applyDistributedChannelToUI === "function") {
+              applyDistributedChannelToUI(d.fallback_csv_info);
+            }
+            if (typeof showToast === "function") {
+              showToast(d.fallback_csv_info.message || `♻️ Đã tự copy CSV từ video đã đăng gần nhất!`, "info");
+            }
+          } else {
+            delete window._channelFallbackCsvApplied[brandKey];
           }
 
 
@@ -188948,6 +188931,32 @@ ${origRowHtml}
             return;
           }
 
+          window._channelFallbackCsvApplied = window._channelFallbackCsvApplied || {};
+          const _tryCopyLatestPublishedCsv = async (reasonTxt) => {
+            try {
+              const fbRes = await fetch("/api/copy_latest_published_csv", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ brand_key: b.key, video_path: vInput.value.trim() }),
+                signal: window._fullAutoAbortController.signal
+              });
+              const fbData = await fbRes.json().catch(() => ({}));
+              if (fbData && fbData.success && fbData.csv_path) {
+                window._channelFallbackCsvApplied[b.key] = fbData.csv_path;
+                channelOriginLinks[b.key] = [];
+                if (typeof renderOriginTags === "function") renderOriginTags(b.key);
+                if (typeof applyDistributedChannelToUI === "function") applyDistributedChannelToUI(fbData);
+                completedShopeeCount++;
+                setFullAutoStep(3, `♻️ [${completedShopeeCount}/${totalChannels}] ${b.name}: ${reasonTxt} ➔ đã tự lấy file CSV từ video đã đăng gần nhất (${fbData.source_video_name}) — bỏ qua tìm Shopee!`);
+                return true;
+              }
+            } catch (eFb) {
+              if (window._abortFullAutoPipeline) throw eFb;
+              console.warn(`[Full Auto] Lỗi tự lấy CSV gần nhất cho ${b.key}:`, eFb);
+            }
+            return false;
+          };
+
           try {
             const card = document.getElementById("channel-card-" + b.key);
             if (card) {
@@ -188967,6 +188976,12 @@ ${origRowHtml}
           // CHẶN TRIỆT ĐỂ LINK CŨ TỪ VIDEO TRƯỚC: xóa trắng channelOriginLinks[b.key] trước khi tìm Shopee mới cho video này!
           channelOriginLinks[b.key] = [];
           if (typeof renderOriginTags === "function") renderOriginTags(b.key);
+
+          // Nếu video KHÔNG phát hiện sản phẩm nào -> tự động lấy thẳng file CSV của video đã đăng gần nhất, KHÔNG tìm Shopee & KHÔNG tạo batch .xlsx
+          if (detectedProds.length === 0) {
+            const copied = await _tryCopyLatestPublishedCsv("Video không phát hiện sản phẩm nào");
+            if (copied) return;
+          }
 
           let foundShopeeLinks = [];
           const curIdx = completedShopeeCount + 1;
@@ -189021,7 +189036,9 @@ ${origRowHtml}
             } else {
               channelOriginLinks[b.key] = [];
               if (typeof renderOriginTags === "function") renderOriginTags(b.key);
-              setFullAutoStep(3, `⚠️ [Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee khớp sản phẩm — bỏ qua để tránh gắn sai link!`);
+              const copiedAfterSearch = await _tryCopyLatestPublishedCsv("Không tìm thấy sản phẩm trên Shopee");
+              if (copiedAfterSearch) return;
+              setFullAutoStep(3, `⚠️ [Kênh ${curIdx}/${totalChannels}] ${b.name}: Không tìm thấy link Shopee & chưa có CSV video đã đăng cũ!`);
             }
           }
 
@@ -189175,13 +189192,19 @@ ${origRowHtml}
             throw new Error(`${label} (HTTP ${res.status}): phản hồi không phải JSON hợp lệ — ${raw.replace(/<[^>]+>/g, " ").trim().slice(0, 160)}`);
           }
         };
-        const nonSkipShopeeBrands = activeBrands.filter(b => !(typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key)));
+        const nonSkipShopeeBrands = activeBrands.filter(b => {
+          if (typeof isChannelSkipShopee === "function" && isChannelSkipShopee(b.key)) return false;
+          const usedFbCsv = !!(window._channelFallbackCsvApplied && window._channelFallbackCsvApplied[b.key]);
+          const hasOriginLinks = Array.isArray(channelOriginLinks[b.key]) && channelOriginLinks[b.key].length > 0;
+          if (usedFbCsv && !hasOriginLinks) return false;
+          return true;
+        });
         let masterFilePath = (resumeCp && resumeCp.masterFilePath) ? resumeCp.masterFilePath : "";
         let batchFolder = (resumeCp && resumeCp.batchFolder) ? resumeCp.batchFolder : "";
         let downloadedCsvPath = (resumeCp && resumeCp.downloadedCsvPath) ? resumeCp.downloadedCsvPath : "";
         if (nonSkipShopeeBrands.length === 0) {
-          setFullAutoStep(7, `⏭️ Toàn bộ ${activeBrands.length} kênh đang bật 'Bỏ Shopee' — bỏ qua Gom Master / Shopee / Nạp CSV, chuyển thẳng sang Đăng video!`);
-          notifyFullAutoStep("step4_7_skip", "⏭️ Bỏ qua bước Shopee", `Tất cả ${activeBrands.length} kênh đều đang bật 'Bỏ Shopee' — chuyển thẳng sang Bước 8 (Đăng)!`);
+          setFullAutoStep(7, `⏭️ Toàn bộ ${activeBrands.length} kênh đã sẵn sàng (Bỏ Shopee hoặc đã tự nạp CSV từ video đã đăng gần nhất) — chuyển thẳng sang Đăng video!`);
+          notifyFullAutoStep("step4_7_skip", "⏭️ Bỏ qua bước Shopee", `Tất cả ${activeBrands.length} kênh đã sẵn sàng — chuyển thẳng sang Bước 8 (Đăng)!`);
         } else {
         if (resumeStep <= 4) {
         setFullAutoStep(4, "Đang gom link sản phẩm tất cả các kênh vào file Master_Batch_Custom_Links.xlsx...");
