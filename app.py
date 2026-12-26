@@ -36203,7 +36203,7 @@ def _execute_upload_task(task_id, params):
 
 
                         # Bình luận YouTube (CHỈ COMMENT ĐIỀU HƯỚNG NẾU KÊNH CÓ LINK MÔ TẢ - BỎ QUA KÊNH NÓI THẬT DÙNG THẬT & KÊNH BẬT 'BỎ SHOPEE')
-                        if not yt_publish_at and brand_key != "noi_that_dung_that" and not skip_shopee_flag and (yt_injected_urls or comments_list_yt):
+                        if not yt_publish_at and brand_key != "noi_that_dung_that" and not skip_shopee_flag and (yt_urls or yt_injected or comments_list_yt):
 
 
 
