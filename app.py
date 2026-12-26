@@ -100314,28 +100314,44 @@ def _extract_douyin_mp4_fingerprint(abs_path: str, size: int) -> dict:
 
 
 def _normalize_douyin_title_keys(filename: str) -> list:
-    """Rút trích khóa tiêu đề chuẩn hóa từ tên file Video_douyin (bỏ ngày/đợt/tên tác giả)."""
+    """Rút trích khóa tiêu đề chuẩn hóa đầy đủ từ tên file Video_douyin (không cắt cụt 40 ký tự gây gom nhầm series cùng tiền tố)."""
     name = re.sub(r"\.mp4$", "", filename or "", flags=re.IGNORECASE).strip()
     name = re.sub(r"^\d{8}_\d+_", "", name)
     name = re.sub(r"^\d+_", "", name)
-    if re.match(r"^\d+$", name.strip()):
+    low_clean = name.strip().lower()
+    if not low_clean or re.match(r"^\d+$", low_clean):
+        return []
+    # Bỏ qua các tên file chung chung (video dài ghép, video không có tiêu đề...)
+    if re.match(r"^video[_\s-]?d[aà]i", low_clean) or low_clean in {"video", "video_douyin", "khong_co_tieu_de"}:
         return []
     candidates = [name]
     m_auth = re.match(r"^[^：:]{1,25}[：:](.+)$", name)
     if m_auth and m_auth.group(1):
         candidates.append(m_auth.group(1))
-    blocked = {"rednotedownloadercomvideo", "khongcotieude"}
+    blocked = {"rednotedownloadercomvideo", "khongcotieude", "videodouyin", "video"}
     out = []
     for c in candidates:
         for raw_c in (c, re.sub(r"#[^\s#]+", "", c)):
             norm = re.sub(r"[\s\\/:*?\"<>|\r\n\[\]()【】《》「」『』.,!?;:'\"~`@#$%^&+=_\-—…·•！？：；，。、～]+", "", raw_c.lower())
             has_cjk = bool(re.search(r"[\u4e00-\u9fff\u3400-\u4dbf]", norm))
-            min_len = 8 if has_cjk else 18
+            min_len = 10 if has_cjk else 24
             if len(norm) >= min_len:
-                k = norm[:40]
+                # Giữ toàn bộ tiêu đề chuẩn hóa (tối đa 160 ký tự) thay vì cắt 40 ký tự để tránh 2 tập khác nhau bị gom nhầm
+                k = norm[:160]
                 if k not in blocked and k not in out:
                     out.append(k)
     return out
+
+
+def _viet_hoa_split_part_key(rec: dict):
+    """Nhận diện các phần cắt liên tiếp (-1, -2, -3...) của CÙNG 1 video Việt hóa trong cùng kênh & cùng đợt để không báo trùng nhầm."""
+    if rec.get("source") != "viet_hoa":
+        return None
+    stem = re.sub(r"\.mp4$", "", rec.get("filename") or "", flags=re.IGNORECASE).strip()
+    m = re.match(r"^(.+)-(\d{1,2})$", stem)
+    if not m:
+        return None
+    return (rec["channel"].lower(), rec["batch"].lower(), m.group(1).strip().lower(), int(m.group(2)))
 
 
 def _batch_sort_key(batch_name: str):
@@ -100461,7 +100477,12 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
             if not media_root:
                 continue
             for root, _, files in os.walk(media_root):
-                mp4s = [fn for fn in files if fn.lower().endswith(".mp4") and not fn.startswith("._")]
+                mp4s = [
+                    fn for fn in files
+                    if fn.lower().endswith(".mp4")
+                    and not fn.startswith("._")
+                    and not fn.lower().endswith((".v.mp4", ".a.mp4", ".part.mp4"))
+                ]
                 if not mp4s:
                     continue
 
@@ -100551,9 +100572,14 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
         except Exception:
             pass
 
-    # Gom nhóm bằng Union-Find trên các khóa chắc chắn
+    # Gom nhóm bằng Union-Find:
+    # 1. Trùng MD5 (fast_sig) -> chắc chắn trùng 100%
+    # 2. Trùng ID Douyin (vid) -> chắc chắn trùng (trừ các phần cắt -1/-2/-3 của cùng 1 video Việt hóa trong cùng đợt)
+    # 3. Trùng tiêu đề đầy đủ -> CHỈ gom nếu KHÔNG có 2 ID Douyin (vid) khác nhau!
+    from collections import Counter
     n = len(records)
     parent = list(range(n))
+    comp_vids = [({rec["vid"]} if rec["vid"] else set()) for rec in records]
 
     def find(x):
         while parent[x] != x:
@@ -100565,6 +100591,7 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
         ra, rb = find(a), find(b)
         if ra != rb:
             parent[rb] = ra
+            comp_vids[ra].update(comp_vids[rb])
 
     by_sig = defaultdict(list)
     by_vid = defaultdict(list)
@@ -100577,11 +100604,44 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
         for tk in rec["title_keys"]:
             by_title[tk].append(idx)
 
-    for grp in list(by_sig.values()) + list(by_vid.values()) + list(by_title.values()):
+    # Bước 1: Gom theo MD5 (file giống nhau 100%)
+    for grp in by_sig.values():
         if len(grp) > 1:
             base_idx = grp[0]
             for other_idx in grp[1:]:
                 union(base_idx, other_idx)
+
+    # Bước 2: Gom theo đúng ID Douyin (vid)
+    for grp in by_vid.values():
+        if len(grp) > 1:
+            for i in range(len(grp)):
+                for j in range(i + 1, len(grp)):
+                    a, b = grp[i], grp[j]
+                    # Nếu cả 2 là các phần cắt liên tiếp (-1, -2, -3...) của CÙNG 1 video Việt hóa trong cùng đợt -> không phải trùng
+                    pa = _viet_hoa_split_part_key(records[a])
+                    pb = _viet_hoa_split_part_key(records[b])
+                    if pa and pb and pa[:3] == pb[:3] and pa[3] != pb[3]:
+                        continue
+                    union(a, b)
+
+    # Bước 3: Gom theo tiêu đề đầy đủ — TUYỆT ĐỐI KHÔNG gom 2 file đã có 2 ID Douyin (vid) KHÁC NHAU!
+    for grp in by_title.values():
+        if len(grp) > 1:
+            for i in range(len(grp)):
+                for j in range(i + 1, len(grp)):
+                    a, b = grp[i], grp[j]
+                    ra, rb = find(a), find(b)
+                    if ra == rb:
+                        continue
+                    va, vb = comp_vids[ra], comp_vids[rb]
+                    # Nếu cả 2 cụm đều đã xác định được vid Douyin mà không có vid nào chung -> chắc chắn là 2 video khác nhau!
+                    if va and vb and va.isdisjoint(vb):
+                        continue
+                    pa = _viet_hoa_split_part_key(records[a])
+                    pb = _viet_hoa_split_part_key(records[b])
+                    if pa and pb and pa[:3] == pb[:3] and pa[3] != pb[3]:
+                        continue
+                    union(a, b)
 
     comp = defaultdict(list)
     for idx in range(n):
@@ -100613,11 +100673,11 @@ def _scan_douyin_duplicates(channel_filter: str = "", scope_filter: str = "all",
             continue
 
         reasons = []
-        sigs = {(it["size_bytes"], it["fast_sig"]) for it in items if it["fast_sig"]}
-        vids = {it["vid"] for it in items if it["vid"]}
-        if len(sigs) == 1 and sigs:
+        sig_counts = Counter((it["size_bytes"], it["fast_sig"]) for it in items if it["fast_sig"])
+        vid_counts = Counter(it["vid"] for it in items if it["vid"])
+        if any(c >= 2 for c in sig_counts.values()):
             reasons.append("Trùng file 100% (MD5)")
-        if vids:
+        if any(c >= 2 for c in vid_counts.values()):
             reasons.append("Trùng ID Douyin (vid)")
         if not reasons:
             reasons.append("Trùng tiêu đề")

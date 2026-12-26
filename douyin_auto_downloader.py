@@ -1138,14 +1138,40 @@ def _live_chrome_collect_search_candidates(chrome: _MacLiveChromeDouyin, kw: str
     raw = chrome.exec_js('''(() => {
         const seen = new Set();
         const out = [];
+        function extractFiberMeta(el) {
+            const meta = {vid: "", desc: ""};
+            try {
+                const fk = Object.keys(el).find(k => k.startsWith("__reactFiber$") || k.startsWith("__reactProps$"));
+                if (!fk) return meta;
+                let node = el[fk];
+                for (let depth = 0; depth < 14 && node; depth++) {
+                    const p = node.memoizedProps || node.pendingProps || node;
+                    if (p && typeof p === "object") {
+                        const aw = p.awemeInfo || p.aweme_info || p.data?.aweme_info || p.item?.aweme_info || p.videoInfo || p.data;
+                        if (aw && typeof aw === "object") {
+                            if (!meta.desc && typeof aw.desc === "string" && aw.desc.trim()) meta.desc = aw.desc.trim();
+                            const v = aw.video;
+                            if (v && typeof v === "object") {
+                                const cand = v.vid || (v.play_addr && v.play_addr.uri) || (v.playAddr && v.playAddr.uri) || v.uri || "";
+                                if (typeof cand === "string" && /^v[0-9a-zA-Z_]{20,40}$/.test(cand)) meta.vid = cand;
+                            }
+                        }
+                        if (meta.vid && meta.desc) break;
+                    }
+                    node = node.return;
+                }
+            } catch (e) {}
+            return meta;
+        }
         document.querySelectorAll('[id^="waterfall_item_"]').forEach(el => {
             const m = (el.id || "").match(/waterfall_item_(\\d{10,})/);
             if (!m) return;
             const id = m[1];
             if (seen.has(id)) return;
             seen.add(id);
+            const fm = extractFiberMeta(el);
             const txt = (el.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 220);
-            out.push({aweme_id: id, card_text: txt});
+            out.push({aweme_id: id, card_text: txt, vid: fm.vid, desc: fm.desc});
         });
         if (out.length === 0) {
             document.querySelectorAll('#search-content-area a[href*="/video/"], [data-e2e="scroll-list"] a[href*="/video/"], a[href*="/video/"]').forEach(a => {
@@ -1154,8 +1180,9 @@ def _live_chrome_collect_search_candidates(chrome: _MacLiveChromeDouyin, kw: str
                 const id = m[1];
                 if (seen.has(id)) return;
                 seen.add(id);
+                const fm = extractFiberMeta(a);
                 const txt = (a.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 220);
-                out.push({aweme_id: id, card_text: txt});
+                out.push({aweme_id: id, card_text: txt, vid: fm.vid, desc: fm.desc});
             });
         }
         return JSON.stringify(out);
@@ -1175,6 +1202,7 @@ def _live_chrome_capture_video_streams(chrome: _MacLiveChromeDouyin, aweme_id: s
         "video_urls": [],
         "audio_urls": [],
         "combined_urls": [],
+        "real_vids": [],
         "title_cn": "",
         "cookie": "",
         "ua": "",
@@ -1231,9 +1259,52 @@ def _live_chrome_capture_video_streams(chrome: _MacLiveChromeDouyin, aweme_id: s
                 if (dt && !genericTitles.has(dt)) title = dt;
                 else title = "";
             }}
+            const realVids = new Set();
+            const addRealVid = (cand) => {{
+                if (typeof cand === "string" && /^v[0-3][0-9a-zA-Z_]{{24,36}}$/.test(cand)) realVids.add(cand);
+            }};
+            // Rút real Douyin vid (v0200.../v0300.../v1e00...) từ React fiber của thẻ video đang phát (TRƯỚC khi tải file)
+            document.querySelectorAll("video, [data-e2e='feed-active-video'], [data-e2e='detail-video-info']").forEach(el => {{
+                try {{
+                    const fk = Object.keys(el).find(k => k.startsWith("__reactFiber$") || k.startsWith("__reactProps$"));
+                    if (!fk) return;
+                    let node = el[fk];
+                    for (let depth = 0; depth < 20 && node; depth++) {{
+                        const p = node.memoizedProps || node.pendingProps || node;
+                        if (p && typeof p === "object") {{
+                            const aw = p.awemeInfo || p.aweme_info || p.videoInfo || p.data?.aweme_info || p.data;
+                            if (aw && typeof aw === "object") {{
+                                addRealVid(aw.vid);
+                                addRealVid(aw.video?.vid);
+                                addRealVid(aw.video?.uri);
+                                addRealVid(aw.video?.play_addr?.uri);
+                                addRealVid(aw.video?.playAddr?.uri);
+                                if (Array.isArray(aw.video?.bit_rate)) {{
+                                    aw.video.bit_rate.forEach(br => addRealVid(br?.play_addr?.uri));
+                                }}
+                            }}
+                            addRealVid(p.vid);
+                            addRealVid(p.videoId);
+                        }}
+                        node = node.return;
+                    }}
+                }} catch (e) {{}}
+            }});
+            // Thử thêm từ thẻ script RENDER_DATA / SSR JSON nếu khớp aweme_id
+            if (realVids.size === 0) {{
+                try {{
+                    const rd = document.getElementById("RENDER_DATA");
+                    if (rd && rd.textContent) {{
+                        const dec = decodeURIComponent(rd.textContent);
+                        const ms = dec.match(/v[0-3][0-9a-zA-Z_]{{24,36}}/g) || [];
+                        ms.slice(0, 3).forEach(addRealVid);
+                    }}
+                }} catch (e) {{}}
+            }}
             return JSON.stringify({{
                 domUrls: uniqDom,
                 urls: uniqPerf,
+                realVids: Array.from(realVids),
                 title,
                 cookie: document.cookie || "",
                 ua: navigator.userAgent || ""
@@ -1267,6 +1338,9 @@ def _live_chrome_capture_video_streams(chrome: _MacLiveChromeDouyin, aweme_id: s
         best_info["video_urls"] = v_urls
         best_info["audio_urls"] = a_urls
         best_info["combined_urls"] = c_urls
+        for rv in (obj.get("realVids") or []):
+            if rv and rv not in best_info["real_vids"]:
+                best_info["real_vids"].append(rv)
         if obj.get("title"):
             best_info["title_cn"] = obj["title"]
         best_info["cookie"] = obj.get("cookie") or best_info["cookie"]
@@ -1279,16 +1353,14 @@ def _live_chrome_capture_video_streams(chrome: _MacLiveChromeDouyin, aweme_id: s
 
 
 def _extract_vid_from_urls(urls: list) -> str:
+    """Chỉ rút trích ID thật của Douyin (v0200.../v0300.../v1e00...), KHÔNG lấy nhầm mã hash CDN /tos-cn-v*/."""
     for u in urls or []:
-        m1 = re.search(r"[?&]video_id=(v[0-9a-zA-Z_]{10,})", u)
+        m1 = re.search(r"[?&]video_id=(v[0-9a-zA-Z_]{20,40})", u)
         if m1:
             return m1.group(1)
-        m2 = re.search(r"/(v[0-9a-zA-Z_]{15,})[/.]", u)
+        m2 = re.search(r"/(v[0-3][0-9a-zA-Z_]{24,36})(?:[/.?]|$)", u)
         if m2:
             return m2.group(1)
-        m3 = re.search(r"/tos-cn-v[a-z]-\d+/([0-9a-zA-Z_-]{16,})/", u)
-        if m3:
-            return m3.group(1)
     return ""
 
 
@@ -1431,42 +1503,83 @@ def _run_download_via_mac_live_chrome(
     session_seen_ids = set()
     seq_counter = 0
 
+    def _format_dup_source(dup_info: dict) -> str:
+        if not dup_info:
+            return "hệ thống"
+        mb = str(dup_info.get("matched_brand") or "").strip()
+        mbatch = str(dup_info.get("matched_batch") or "").strip()
+        if mb == brand_key:
+            return f"chính kênh này ({mbatch})" if mbatch else "chính kênh này"
+        return f"kênh '{mb}' ({mbatch})" if mbatch else f"kênh '{mb}'"
+
     def _handle_completed_future(fut, meta):
         nonlocal downloaded_now
+        all_vids = list(meta.get("claimed_vids") or [])
         try:
             ok_dl, reason_dl = fut.result()
         except Exception as e_f:
             ok_dl, reason_dl = False, str(e_f)[:90]
-        if ok_dl and os.path.exists(meta["out_path"]):
-            fsize = os.path.getsize(meta["out_path"])
-            wdb.record_downloaded_video(
-                brand_key=brand_key,
+        try:
+            if ok_dl and os.path.exists(meta["out_path"]):
+                # LỚP CHỐNG TRÙNG CUỐI (CHẮC CHẮN 100%): đọc thẳng vid:v0200... thật trong byte MP4 trước khi chấp nhận file!
+                mp4_vid = wdb._extract_vid_fast(meta["out_path"])
+                final_vid = mp4_vid if wdb.is_real_douyin_vid(mp4_vid) else (meta["vid_primary"] if wdb.is_real_douyin_vid(meta["vid_primary"]) else mp4_vid)
+                if final_vid:
+                    ok_vid_claim, dup_after = wdb.claim_inflight_vid_after_download(
+                        brand_key=brand_key,
+                        mp4_vid=final_vid,
+                        own_vids=all_vids,
+                    )
+                    if not ok_vid_claim:
+                        try:
+                            os.remove(meta["out_path"])
+                        except Exception:
+                            pass
+                        wdb.add_process_log(
+                            job_uid,
+                            f"⏭️ Bỏ qua video trùng ID Douyin ({final_vid}) — đã có ở {_format_dup_source(dup_after)}: {meta['safe_vi'][:45]}",
+                            "warning",
+                        )
+                        return
+                    if final_vid not in all_vids:
+                        all_vids.append(final_vid)
+
+                fsize = os.path.getsize(meta["out_path"])
+                wdb.record_downloaded_video(
+                    brand_key=brand_key,
+                    aweme_id=meta["aweme_id"],
+                    vid=final_vid,
+                    title_cn=meta["title_cn"],
+                    title_vi=meta["title_vi"],
+                    search_keyword=meta["kw"],
+                    batch_name=batch_name,
+                    file_path=meta["out_path"],
+                    file_size=fsize,
+                )
+                downloaded_now += 1
+                wdb.update_download_job(job_uid, downloaded_count=downloaded_now)
+                wdb.add_process_log(
+                    job_uid,
+                    f"✅ [{downloaded_now}/{target_count}] Đã tải: {meta['out_name']} ({fsize / (1024 * 1024):.1f} MB)",
+                    "success",
+                )
+            else:
+                if os.path.exists(meta["out_path"]):
+                    try:
+                        os.remove(meta["out_path"])
+                    except Exception:
+                        pass
+                wdb.add_process_log(
+                    job_uid,
+                    f"⚠️ Bỏ qua video hỏng/không tải được ({reason_dl}): {meta['safe_vi'][:45]}",
+                    "warning",
+                )
+        finally:
+            wdb.release_inflight_video(
                 aweme_id=meta["aweme_id"],
-                vid=meta["vid_primary"],
+                vids=all_vids,
                 title_cn=meta["title_cn"],
                 title_vi=meta["title_vi"],
-                search_keyword=meta["kw"],
-                batch_name=batch_name,
-                file_path=meta["out_path"],
-                file_size=fsize,
-            )
-            downloaded_now += 1
-            wdb.update_download_job(job_uid, downloaded_count=downloaded_now)
-            wdb.add_process_log(
-                job_uid,
-                f"✅ [{downloaded_now}/{target_count}] Đã tải: {meta['out_name']} ({fsize / (1024 * 1024):.1f} MB)",
-                "success",
-            )
-        else:
-            if os.path.exists(meta["out_path"]):
-                try:
-                    os.remove(meta["out_path"])
-                except Exception:
-                    pass
-            wdb.add_process_log(
-                job_uid,
-                f"⚠️ Bỏ qua video hỏng/không tải được ({reason_dl}): {meta['safe_vi'][:45]}",
-                "warning",
             )
 
     def _finish_pending(pending_list):
@@ -1515,18 +1628,22 @@ def _run_download_via_mac_live_chrome(
                     break
 
                 fresh_candidates = []
+                skipped_dup_cnt = 0
                 for cand in candidates:
                     aid = str(cand.get("aweme_id") or "").strip()
                     if not aid or aid in session_seen_ids:
                         continue
                     session_seen_ids.add(aid)
-                    if wdb.is_video_already_downloaded(brand_key, aweme_id=aid):
+                    card_vid = str(cand.get("vid") or "").strip()
+                    card_desc = str(cand.get("desc") or "").strip()
+                    if wdb.find_duplicate_video_info(aweme_id=aid, vid=card_vid, title_cn=card_desc):
+                        skipped_dup_cnt += 1
                         continue
                     fresh_candidates.append(cand)
 
                 wdb.add_process_log(
                     job_uid,
-                    f"📦 Từ khóa '{kw}': tìm thấy {len(candidates)} video → {len(fresh_candidates)} video mới chưa trùng kênh nào.",
+                    f"📦 Từ khóa '{kw}': tìm thấy {len(candidates)} video → bỏ {skipped_dup_cnt} trùng, còn {len(fresh_candidates)} video mới chưa trùng kênh nào.",
                     "info",
                 )
 
@@ -1572,18 +1689,36 @@ def _run_download_via_mac_live_chrome(
                     if not all_stream_urls:
                         continue
 
-                    vid_primary = _extract_vid_from_urls(all_stream_urls)
-                    if vid_primary and wdb.is_video_already_downloaded(brand_key, vid=vid_primary):
-                        continue
+                    cand_vids = []
+                    for rv in (list(s_info.get("real_vids") or []) + [cand.get("vid"), _extract_vid_from_urls(all_stream_urls)]):
+                        rvs = str(rv or "").strip()
+                        if rvs and wdb.is_real_douyin_vid(rvs) and rvs not in cand_vids:
+                            cand_vids.append(rvs)
+                    vid_primary = cand_vids[0] if cand_vids else ""
 
-                    raw_t = (s_info.get("title_cn") or "").strip()
+                    raw_t = (s_info.get("title_cn") or cand.get("desc") or "").strip()
                     if raw_t in {"发现更多精彩视频", "抖音精选", "抖音", "抖音搜索", "抖音-记录美好生活", "抖音短视频"}:
                         raw_t = ""
-                    if raw_t and wdb.is_title_already_downloaded(raw_t):
-                        continue
                     card_t = re.sub(r"^\d{1,2}:\d{2}\s*", "", str(cand.get("card_text") or "").strip()).strip()
                     title_cn = (raw_t or card_t or "").strip()
                     title_vi = _translate_title_to_vi(title_cn)
+
+                    # LỚP CHỐNG TRÙNG TRƯỚC KHI TẢI (kiểm tra cả kênh hiện tại + mọi kênh khác + kênh đang tải song song + Drive)
+                    claimed_ok, dup_before = wdb.try_claim_inflight_video(
+                        brand_key=brand_key,
+                        aweme_id=aid,
+                        vids=cand_vids,
+                        title_cn=title_cn,
+                        title_vi=title_vi,
+                    )
+                    if not claimed_ok:
+                        wdb.add_process_log(
+                            job_uid,
+                            f"⏭️ Bỏ qua trước khi tải (trùng với {_format_dup_source(dup_before)}): {_sanitize_filename(title_vi)[:45]}",
+                            "info",
+                        )
+                        continue
+
                     safe_vi = _sanitize_filename(title_vi)
                     date_str = datetime.now().strftime("%Y%m%d")
                     seq_counter += 1
@@ -1594,6 +1729,7 @@ def _run_download_via_mac_live_chrome(
                     meta = {
                         "aweme_id": aid,
                         "vid_primary": vid_primary,
+                        "claimed_vids": list(cand_vids),
                         "title_cn": title_cn,
                         "title_vi": title_vi,
                         "safe_vi": safe_vi,
@@ -1640,13 +1776,13 @@ def _run_download_job(job_uid: str):
     batch_dir = job["batch_dir"]
     auto_edit = bool(job.get("auto_edit"))
 
-    brands_dict = _load_brands_dict()
+    brands_dict = _load_brands_dict(include_disabled=True)
     b_cfg = brands_dict.get(brand_key, {})
     channel_dir = os.path.join(AFFILIATE_ROOT, brand_name)
     douyin_root = os.path.join(channel_dir, "Video_douyin")
 
     wdb.update_download_job(job_uid, status="running", error_msg="")
-    wdb.add_process_log(job_uid, f"🔄 Đang đồng bộ video Douyin của tất cả các kênh vào Database (chống trùng chéo)...", "info")
+    wdb.add_process_log(job_uid, f"🔄 Đang đồng bộ video Douyin của tất cả các kênh (kể cả kênh cũ/tắt) vào Database (chống trùng chéo)...", "info")
     synced = wdb.sync_all_brands_douyin_folders_to_db(AFFILIATE_ROOT, brands_dict)
     if synced:
         wdb.add_process_log(job_uid, f"📚 Đã đồng bộ thêm {synced} video cũ từ các kênh vào SQLite DB.", "info")
@@ -1830,20 +1966,12 @@ def _run_download_job(job_uid: str):
                             if downloaded_now >= target_count or _STOP_FLAGS.get(job_uid):
                                 break
                             aweme_id = str(item.get("aweme_id") or "").strip()
-                            vids = item.get("vids") or []
-                            vid_primary = str(vids[0]) if vids else ""
+                            vids = [str(vv).strip() for vv in (item.get("vids") or []) if str(vv).strip()]
+                            real_vids = [vv for vv in vids if wdb.is_real_douyin_vid(vv)]
+                            vid_primary = real_vids[0] if real_vids else (vids[0] if vids else "")
                             if not aweme_id or aweme_id in session_seen_ids:
                                 continue
                             session_seen_ids.add(aweme_id)
-
-                            # Chống trùng qua SQLite DB (toàn bộ các kênh: aweme_id + vid + tiêu đề chuẩn hóa)
-                            if wdb.is_video_already_downloaded(brand_key, aweme_id=aweme_id, vid=vid_primary):
-                                continue
-                            dup_vid = any(wdb.is_video_already_downloaded(brand_key, vid=vv) for vv in vids)
-                            if dup_vid:
-                                continue
-                            if item.get("desc") and wdb.is_title_already_downloaded(item.get("desc")):
-                                continue
 
                             urls = item.get("urlCandidates") or ([item["videoUrl"]] if item.get("videoUrl") else [])
                             if not urls:
@@ -1851,6 +1979,18 @@ def _run_download_job(job_uid: str):
 
                             title_cn = str(item.get("desc") or "").strip()
                             title_vi = _translate_title_to_vi(title_cn)
+
+                            # Chống trùng toàn hệ thống + giữ chỗ nguyên tử cho kênh chạy song song (Windows/Playwright)
+                            claimed_ok, dup_pw = wdb.try_claim_inflight_video(
+                                brand_key=brand_key,
+                                aweme_id=aweme_id,
+                                vids=vids,
+                                title_cn=title_cn,
+                                title_vi=title_vi,
+                            )
+                            if not claimed_ok:
+                                continue
+
                             safe_vi = _sanitize_filename(title_vi)
                             date_str = str(item.get("dateStr") or datetime.now().strftime("%Y%m%d"))
                             seq_str = str(downloaded_now + 1).zfill(3)
@@ -1859,65 +1999,95 @@ def _run_download_job(job_uid: str):
                             tmp_path = out_path + ".part"
 
                             saved_ok = False
+                            dup_skipped_after = False
+                            final_vid = vid_primary
                             last_verify_reason = ""
-                            for u in urls[:3]:
-                                try:
-                                    expected_len = 0
-                                    with requests.get(u, headers=dl_headers, stream=True, timeout=45) as r:
-                                        if r.status_code != 200:
-                                            continue
-                                        try:
-                                            expected_len = int(r.headers.get("Content-Length") or 0)
-                                        except Exception:
-                                            expected_len = 0
-                                        with open(tmp_path, "wb") as wf:
-                                            for chunk in r.iter_content(chunk_size=65536):
-                                                if chunk:
-                                                    wf.write(chunk)
-                                    ok_mp4, reason_mp4 = _verify_mp4_integrity(tmp_path, expected_bytes=expected_len)
-                                    if ok_mp4:
-                                        os.replace(tmp_path, out_path)
-                                        saved_ok = True
-                                        break
-                                    last_verify_reason = reason_mp4
-                                    if os.path.exists(tmp_path):
-                                        os.remove(tmp_path)
-                                except Exception as e_dl:
-                                    last_verify_reason = str(e_dl)[:80]
-                                    if os.path.exists(tmp_path):
-                                        try:
+                            try:
+                                for u in urls[:3]:
+                                    try:
+                                        expected_len = 0
+                                        with requests.get(u, headers=dl_headers, stream=True, timeout=45) as r:
+                                            if r.status_code != 200:
+                                                continue
+                                            try:
+                                                expected_len = int(r.headers.get("Content-Length") or 0)
+                                            except Exception:
+                                                expected_len = 0
+                                            with open(tmp_path, "wb") as wf:
+                                                for chunk in r.iter_content(chunk_size=65536):
+                                                    if chunk:
+                                                        wf.write(chunk)
+                                        ok_mp4, reason_mp4 = _verify_mp4_integrity(tmp_path, expected_bytes=expected_len)
+                                        if ok_mp4:
+                                            mp4_vid = wdb._extract_vid_fast(tmp_path)
+                                            if wdb.is_real_douyin_vid(mp4_vid):
+                                                final_vid = mp4_vid
+                                                ok_vc, dup_after_pw = wdb.claim_inflight_vid_after_download(
+                                                    brand_key=brand_key,
+                                                    mp4_vid=mp4_vid,
+                                                    own_vids=vids,
+                                                )
+                                                if not ok_vc:
+                                                    if os.path.exists(tmp_path):
+                                                        os.remove(tmp_path)
+                                                    dup_skipped_after = True
+                                                    mb_pw = dup_after_pw.get("matched_brand") or "kênh khác"
+                                                    wdb.add_process_log(
+                                                        job_uid,
+                                                        f"⏭️ Bỏ qua video trùng ID Douyin ({mp4_vid}) — đã có ở '{mb_pw}': {safe_vi[:45]}",
+                                                        "warning",
+                                                    )
+                                                    break
+                                            os.replace(tmp_path, out_path)
+                                            saved_ok = True
+                                            break
+                                        last_verify_reason = reason_mp4
+                                        if os.path.exists(tmp_path):
                                             os.remove(tmp_path)
-                                        except Exception:
-                                            pass
+                                    except Exception as e_dl:
+                                        last_verify_reason = str(e_dl)[:80]
+                                        if os.path.exists(tmp_path):
+                                            try:
+                                                os.remove(tmp_path)
+                                            except Exception:
+                                                pass
 
-                            if not saved_ok and last_verify_reason:
-                                wdb.add_process_log(
-                                    job_uid,
-                                    f"⚠️ Bỏ qua video hỏng/tải thiếu ({last_verify_reason}): {safe_vi[:45]}",
-                                    "warning",
-                                )
+                                if not saved_ok and not dup_skipped_after and last_verify_reason:
+                                    wdb.add_process_log(
+                                        job_uid,
+                                        f"⚠️ Bỏ qua video hỏng/tải thiếu ({last_verify_reason}): {safe_vi[:45]}",
+                                        "warning",
+                                    )
 
-                            if saved_ok:
-                                fsize = os.path.getsize(out_path)
-                                wdb.record_downloaded_video(
-                                    brand_key=brand_key,
+                                if saved_ok:
+                                    fsize = os.path.getsize(out_path)
+                                    wdb.record_downloaded_video(
+                                        brand_key=brand_key,
+                                        aweme_id=aweme_id,
+                                        vid=final_vid,
+                                        title_cn=title_cn,
+                                        title_vi=title_vi,
+                                        search_keyword=kw,
+                                        batch_name=batch_name,
+                                        file_path=out_path,
+                                        file_size=fsize,
+                                    )
+                                    downloaded_now += 1
+                                    wdb.update_download_job(job_uid, downloaded_count=downloaded_now)
+                                    wdb.add_process_log(
+                                        job_uid,
+                                        f"✅ [{downloaded_now}/{target_count}] Đã tải: {out_name} ({fsize / (1024 * 1024):.1f} MB)",
+                                        "success",
+                                    )
+                                    time.sleep(0.5)
+                            finally:
+                                wdb.release_inflight_video(
                                     aweme_id=aweme_id,
-                                    vid=vid_primary,
+                                    vid=final_vid,
+                                    vids=vids,
                                     title_cn=title_cn,
                                     title_vi=title_vi,
-                                    search_keyword=kw,
-                                    batch_name=batch_name,
-                                    file_path=out_path,
-                                    file_size=fsize,
                                 )
-                                downloaded_now += 1
-                                wdb.update_download_job(job_uid, downloaded_count=downloaded_now)
-                                wdb.add_process_log(
-                                    job_uid,
-                                    f"✅ [{downloaded_now}/{target_count}] Đã tải: {out_name} ({fsize / (1024 * 1024):.1f} MB)",
-                                    "success",
-                                )
-                                time.sleep(0.5)
                 finally:
                     try:
                         page.close()

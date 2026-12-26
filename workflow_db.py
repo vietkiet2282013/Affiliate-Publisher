@@ -226,74 +226,249 @@ def list_download_jobs(limit: int = 60) -> list:
             conn.close()
 
 
-def is_video_already_downloaded(brand_key: str = "", aweme_id: str = "", vid: str = "") -> bool:
-    """Kiểm tra video đã tồn tại ở BẤT KỲ kênh nào trong DB local HOẶC cache đồng bộ Google Drive (Mac + Windows)."""
-    aweme_id = str(aweme_id or "").strip()
-    vid = str(vid or "").strip()
-    if not aweme_id and not vid:
-        return False
-    _ensure_shared_dedup_loaded()
-    with _SHARED_DEDUP_LOCK:
-        if aweme_id and aweme_id in _SHARED_AWEME_IDS:
-            return True
-        if vid and vid in _SHARED_VIDS:
-            return True
-    with _DB_LOCK:
-        conn = get_conn()
-        try:
-            if aweme_id:
-                row = conn.execute(
-                    "SELECT 1 FROM douyin_downloaded_videos WHERE aweme_id = ? LIMIT 1",
-                    (aweme_id,),
-                ).fetchone()
-                if row:
-                    return True
-            if vid:
-                row = conn.execute(
-                    "SELECT 1 FROM douyin_downloaded_videos WHERE vid = ? LIMIT 1",
-                    (vid,),
-                ).fetchone()
-                if row:
-                    return True
-            return False
-        finally:
-            conn.close()
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_BY_AWEME = {}
+_INFLIGHT_BY_VID = {}
+_INFLIGHT_BY_TITLE = {}
+
+
+def is_real_douyin_vid(vid: str) -> bool:
+    """Kiểm tra có đúng định dạng ID gốc Douyin (vid:v0200.../v0300.../v1e00.../v2800...) hay không."""
+    v = str(vid or "").strip()
+    return bool(re.match(r"^v[0-9a-zA-Z_]{20,40}$", v))
 
 
 def _normalize_dedup_title(title: str) -> str:
-    """Chuẩn hóa tiêu đề video để chống trùng chéo giữa các kênh kể cả khi Douyin đổi aweme_id/vid."""
-    import re as _re
-    s = str(title or "").strip().lower()
-    s = _re.sub(r"#[^\s#]+", "", s)
-    s = _re.sub(r"[\s\\/:*?\"<>|\r\n\[\]()【】《》「」『』.,!?;:'\"~`@#$%^&+=_\-—…·•！？：；，。、～]+", "", s)
-    has_cjk = bool(_re.search(r"[\u4e00-\u9fff\u3400-\u4dbf]", s))
-    min_len = 8 if has_cjk else 18
-    if len(s) < min_len:
+    """Chuẩn hóa tiêu đề video đầy đủ (KHÔNG cắt cụt 40 ký tự gây chặn nhầm tập khác trong cùng series)."""
+    s = str(title or "").strip()
+    s = re.sub(r"\.mp4$", "", s, flags=re.IGNORECASE).strip()
+    s = re.sub(r"^\d{8}_\d+_", "", s)
+    s = re.sub(r"^\d+_", "", s)
+    low = s.strip().lower()
+    if not low or re.match(r"^\d+$", low) or re.match(r"^video[_\s-]?d[aà]i", low):
         return ""
-    return s[:40]
+    if low in {"video", "video_douyin", "khong_co_tieu_de", "không có tiêu đề"}:
+        return ""
+    s_no_hash = re.sub(r"#[^\s#]+", "", low)
+    norm = re.sub(r"[\s\\/:*?\"<>|\r\n\[\]()【】《》「」『』.,!?;:'\"~`@#$%^&+=_\-—…·•！？：；，。、～]+", "", s_no_hash)
+    if norm in {"rednotedownloadercomvideo", "khongcotieude", "videodouyin", "video"}:
+        return ""
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff\u3400-\u4dbf]", norm))
+    min_len = 10 if has_cjk else 24
+    if len(norm) < min_len:
+        return ""
+    return norm[:160]
 
 
-def is_title_already_downloaded(title: str = "") -> bool:
-    """Kiểm tra tiêu đề video đã tồn tại ở BẤT KỲ kênh nào trong DB local HOẶC cache đồng bộ Google Drive (Mac + Windows)."""
-    key = _normalize_dedup_title(title)
-    if not key:
-        return False
-    _ensure_shared_dedup_loaded()
-    with _SHARED_DEDUP_LOCK:
-        if key in _SHARED_TITLE_KEYS:
-            return True
+def _collect_title_keys(title_cn: str = "", title_vi: str = "") -> list:
+    out = []
+    for raw in (title_cn, title_vi):
+        k = _normalize_dedup_title(raw)
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def find_duplicate_video_info(
+    aweme_id: str = "",
+    vid: str = "",
+    vids=None,
+    title_cn: str = "",
+    title_vi: str = "",
+    check_inflight: bool = True,
+) -> dict:
+    """
+    Kiểm tra video đã tồn tại ở CHÍNH KÊNH NÀY, BẤT KỲ KÊNH NÀO KHÁC (kể cả kênh đã tắt),
+    đang được kênh khác tải song song (in-flight), HOẶC đã tải trên máy kia (Google Drive shared dedup).
+    Trả về dict mô tả nguồn trùng (reason, matched_brand, matched_batch, key) hoặc {} nếu video hoàn toàn mới.
+    """
+    aid = str(aweme_id or "").strip()
+    vid_list = []
+    for v in ([vid] + list(vids or [])):
+        vs = str(v or "").strip()
+        if vs and vs not in vid_list:
+            vid_list.append(vs)
+    tkeys = _collect_title_keys(title_cn, title_vi)
+
+    if not aid and not vid_list and not tkeys:
+        return {}
+
+    # 1. Kiểm tra các kênh đang tải SONG SONG trong cùng phiên (chống race-condition khi tải đồng thời nhiều kênh)
+    if check_inflight:
+        with _INFLIGHT_LOCK:
+            if aid and aid in _INFLIGHT_BY_AWEME:
+                return {"reason": "inflight_aweme", "matched_brand": _INFLIGHT_BY_AWEME[aid], "key": aid}
+            for vs in vid_list:
+                if vs in _INFLIGHT_BY_VID:
+                    return {"reason": "inflight_vid", "matched_brand": _INFLIGHT_BY_VID[vs], "key": vs}
+            for tk in tkeys:
+                if tk in _INFLIGHT_BY_TITLE:
+                    return {"reason": "inflight_title", "matched_brand": _INFLIGHT_BY_TITLE[tk], "key": tk[:40]}
+
+    # 2. Kiểm tra SQLite local (TOÀN BỘ các kênh trên máy này — cả kênh đang bật lẫn kênh cũ/tắt)
     with _DB_LOCK:
         conn = get_conn()
         try:
-            rows = conn.execute(
-                "SELECT title_cn, title_vi FROM douyin_downloaded_videos WHERE title_cn != '' OR title_vi != ''"
-            ).fetchall()
-            for r in rows:
-                if _normalize_dedup_title(r["title_cn"]) == key or _normalize_dedup_title(r["title_vi"]) == key:
-                    return True
-            return False
+            if aid:
+                row = conn.execute(
+                    "SELECT brand_key, batch_name FROM douyin_downloaded_videos WHERE aweme_id = ? LIMIT 1",
+                    (aid,),
+                ).fetchone()
+                if row:
+                    return {
+                        "reason": "db_aweme",
+                        "matched_brand": row["brand_key"],
+                        "matched_batch": row["batch_name"] or "",
+                        "key": aid,
+                    }
+            for vs in vid_list:
+                row = conn.execute(
+                    "SELECT brand_key, batch_name FROM douyin_downloaded_videos WHERE vid = ? LIMIT 1",
+                    (vs,),
+                ).fetchone()
+                if row:
+                    return {
+                        "reason": "db_vid",
+                        "matched_brand": row["brand_key"],
+                        "matched_batch": row["batch_name"] or "",
+                        "key": vs,
+                    }
+            if tkeys:
+                # Nếu ứng viên đã có real Douyin vid, chỉ coi là trùng tiêu đề nếu dòng DB kia KHÔNG có real vid khác
+                cand_real_vids = {v for v in vid_list if is_real_douyin_vid(v)}
+                tkey_set = set(tkeys)
+                rows = conn.execute(
+                    "SELECT brand_key, batch_name, vid, title_cn, title_vi FROM douyin_downloaded_videos WHERE title_cn != '' OR title_vi != ''"
+                ).fetchall()
+                for r in rows:
+                    k_cn = _normalize_dedup_title(r["title_cn"])
+                    k_vi = _normalize_dedup_title(r["title_vi"])
+                    if (k_cn and k_cn in tkey_set) or (k_vi and k_vi in tkey_set):
+                        db_vid = str(r["vid"] or "").strip()
+                        if cand_real_vids and is_real_douyin_vid(db_vid) and db_vid not in cand_real_vids:
+                            continue
+                        return {
+                            "reason": "db_title",
+                            "matched_brand": r["brand_key"],
+                            "matched_batch": r["batch_name"] or "",
+                            "key": (k_cn or k_vi)[:40],
+                        }
         finally:
             conn.close()
+
+    # 3. Kiểm tra cache chống trùng đồng bộ Google Drive (Mac <-> Windows)
+    _ensure_shared_dedup_loaded()
+    with _SHARED_DEDUP_LOCK:
+        if aid and aid in _SHARED_AWEME_IDS:
+            return {"reason": "drive_aweme", "matched_brand": "Drive (máy khác/tất cả kênh)", "key": aid}
+        for vs in vid_list:
+            if vs in _SHARED_VIDS:
+                return {"reason": "drive_vid", "matched_brand": "Drive (máy khác/tất cả kênh)", "key": vs}
+        # Chỉ so tiêu đề trên shared Drive nếu không có real vid hoặc tiêu đề khớp chính xác bản chuẩn hóa đầy đủ
+        for tk in tkeys:
+            if tk in _SHARED_TITLE_KEYS:
+                return {"reason": "drive_title", "matched_brand": "Drive (máy khác/tất cả kênh)", "key": tk[:40]}
+
+    return {}
+
+
+def try_claim_inflight_video(
+    brand_key: str,
+    aweme_id: str = "",
+    vid: str = "",
+    vids=None,
+    title_cn: str = "",
+    title_vi: str = "",
+) -> tuple:
+    """
+    Kiểm tra chống trùng TOÀN HỆ THỐNG và giữ chỗ nguyên tử (atomic) cho video sắp tải,
+    ngăn tuyệt đối 2 kênh chạy song song cùng tải 1 video Douyin.
+    Trả về (claimed: bool, dup_info: dict).
+    """
+    aid = str(aweme_id or "").strip()
+    vid_list = []
+    for v in ([vid] + list(vids or [])):
+        vs = str(v or "").strip()
+        if vs and vs not in vid_list:
+            vid_list.append(vs)
+    tkeys = _collect_title_keys(title_cn, title_vi)
+
+    with _INFLIGHT_LOCK:
+        if aid and aid in _INFLIGHT_BY_AWEME:
+            return False, {"reason": "inflight_aweme", "matched_brand": _INFLIGHT_BY_AWEME[aid], "key": aid}
+        for vs in vid_list:
+            if vs in _INFLIGHT_BY_VID:
+                return False, {"reason": "inflight_vid", "matched_brand": _INFLIGHT_BY_VID[vs], "key": vs}
+        for tk in tkeys:
+            if tk in _INFLIGHT_BY_TITLE:
+                return False, {"reason": "inflight_title", "matched_brand": _INFLIGHT_BY_TITLE[tk], "key": tk[:40]}
+
+        dup = find_duplicate_video_info(
+            aweme_id=aid,
+            vids=vid_list,
+            title_cn=title_cn,
+            title_vi=title_vi,
+            check_inflight=False,
+        )
+        if dup:
+            return False, dup
+
+        if aid:
+            _INFLIGHT_BY_AWEME[aid] = brand_key
+        for vs in vid_list:
+            _INFLIGHT_BY_VID[vs] = brand_key
+        for tk in tkeys:
+            _INFLIGHT_BY_TITLE[tk] = brand_key
+        return True, {}
+
+
+def claim_inflight_vid_after_download(brand_key: str, mp4_vid: str, own_vids=None) -> tuple:
+    """
+    Kiểm tra thêm 1 lần nữa bằng ID thật (vid:v0200...) đọc trực tiếp từ file MP4 vừa tải về
+    (trước khi lưu chính thức vào thư mục đợt & tăng bộ đếm).
+    """
+    vs = str(mp4_vid or "").strip()
+    if not vs:
+        return True, {}
+    own_set = {str(x).strip() for x in (own_vids or []) if str(x).strip()}
+    with _INFLIGHT_LOCK:
+        owner = _INFLIGHT_BY_VID.get(vs)
+        if owner and (vs not in own_set or owner != brand_key):
+            return False, {"reason": "inflight_vid", "matched_brand": owner, "key": vs}
+        dup = find_duplicate_video_info(vid=vs, check_inflight=False)
+        if dup:
+            return False, dup
+        _INFLIGHT_BY_VID[vs] = brand_key
+        return True, {}
+
+
+def release_inflight_video(
+    aweme_id: str = "",
+    vid: str = "",
+    vids=None,
+    title_cn: str = "",
+    title_vi: str = "",
+):
+    aid = str(aweme_id or "").strip()
+    vid_list = [str(v).strip() for v in ([vid] + list(vids or [])) if str(v or "").strip()]
+    tkeys = _collect_title_keys(title_cn, title_vi)
+    with _INFLIGHT_LOCK:
+        if aid:
+            _INFLIGHT_BY_AWEME.pop(aid, None)
+        for vs in vid_list:
+            _INFLIGHT_BY_VID.pop(vs, None)
+        for tk in tkeys:
+            _INFLIGHT_BY_TITLE.pop(tk, None)
+
+
+def is_video_already_downloaded(brand_key: str = "", aweme_id: str = "", vid: str = "") -> bool:
+    """Kiểm tra video đã tồn tại ở BẤT KỲ kênh nào trong DB local, đang tải song song, HOẶC cache đồng bộ Google Drive."""
+    return bool(find_duplicate_video_info(aweme_id=aweme_id, vid=vid))
+
+
+def is_title_already_downloaded(title: str = "") -> bool:
+    """Kiểm tra tiêu đề video đã tồn tại ở BẤT KỲ kênh nào trong DB local, đang tải song song, HOẶC cache đồng bộ Google Drive."""
+    return bool(find_duplicate_video_info(title_cn=title))
 
 
 def record_downloaded_video(
@@ -309,22 +484,39 @@ def record_downloaded_video(
 ):
     aweme_id = str(aweme_id or "").strip()
     vid = str(vid or "").strip()
+    # Nếu có file trên đĩa và vid chưa phải real Douyin vid -> đọc trực tiếp từ byte MP4
+    if file_path and os.path.isfile(file_path) and not is_real_douyin_vid(vid):
+        extracted = _extract_vid_fast(file_path)
+        if extracted:
+            vid = extracted
     with _DB_LOCK:
         conn = get_conn()
         try:
             if aweme_id:
                 exists = conn.execute(
-                    "SELECT id FROM douyin_downloaded_videos WHERE aweme_id = ? LIMIT 1",
+                    "SELECT id, vid FROM douyin_downloaded_videos WHERE aweme_id = ? LIMIT 1",
                     (aweme_id,),
                 ).fetchone()
                 if exists:
+                    if is_real_douyin_vid(vid) and not is_real_douyin_vid(exists["vid"]):
+                        conn.execute(
+                            "UPDATE douyin_downloaded_videos SET vid = ? WHERE id = ?",
+                            (vid, exists["id"]),
+                        )
+                        conn.commit()
                     return
             if vid:
                 exists = conn.execute(
-                    "SELECT id FROM douyin_downloaded_videos WHERE vid = ? LIMIT 1",
+                    "SELECT id, aweme_id FROM douyin_downloaded_videos WHERE vid = ? LIMIT 1",
                     (vid,),
                 ).fetchone()
                 if exists:
+                    if aweme_id and not (exists["aweme_id"] or "").strip():
+                        conn.execute(
+                            "UPDATE douyin_downloaded_videos SET aweme_id = ? WHERE id = ?",
+                            (aweme_id, exists["id"]),
+                        )
+                        conn.commit()
                     return
             conn.execute(
                 """
@@ -350,19 +542,29 @@ def record_downloaded_video(
         finally:
             conn.close()
 
+    # Cập nhật ngay bộ nhớ shared dedup để các kênh chạy song song thấy tức thì
+    _ensure_shared_dedup_loaded()
+    with _SHARED_DEDUP_LOCK:
+        if aweme_id:
+            _SHARED_AWEME_IDS.add(aweme_id)
+        if vid:
+            _SHARED_VIDS.add(vid)
+        for tk in _collect_title_keys(title_cn, title_vi):
+            _SHARED_TITLE_KEYS.add(tk)
+
 
 def _extract_vid_fast(mp4_path: str) -> str:
     try:
         sz = os.path.getsize(mp4_path)
         with open(mp4_path, "rb") as f:
             head = f.read(min(sz, 1024 * 1024))
-            m = re.search(rb"vid:(v[0-9a-zA-Z_]+)", head)
+            m = re.search(rb"vid:(v[0-9a-zA-Z_]+)", head) or re.search(rb"\b(v[0-3][0-9a-zA-Z_]{24,36})\b", head)
             if m:
                 return m.group(1).decode("ascii", errors="ignore")
             if sz > 1024 * 1024:
                 f.seek(max(0, sz - 1024 * 1024))
                 tail = f.read()
-                m2 = re.search(rb"vid:(v[0-9a-zA-Z_]+)", tail)
+                m2 = re.search(rb"vid:(v[0-9a-zA-Z_]+)", tail) or re.search(rb"\b(v[0-3][0-9a-zA-Z_]{24,36})\b", tail)
                 if m2:
                     return m2.group(1).decode("ascii", errors="ignore")
     except Exception:
@@ -370,8 +572,44 @@ def _extract_vid_fast(mp4_path: str) -> str:
     return ""
 
 
-def sync_brand_douyin_folder_to_db(brand_key: str, douyin_root: str) -> int:
-    """Quét nhanh toàn bộ Video_douyin của kênh và đồng bộ vào SQLite để không bao giờ tải trùng."""
+def repair_invalid_vids_in_db() -> int:
+    """Sửa lại các dòng cũ trong SQLite đang lưu sai vid (CDN TOS hash hoặc rỗng) bằng vid: thật đọc từ file MP4 trên đĩa."""
+    repaired = 0
+    with _DB_LOCK:
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, vid, file_path FROM douyin_downloaded_videos WHERE file_path != '' AND NOT (vid LIKE 'v%' AND length(vid) >= 25)"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    updates = []
+    for r in rows:
+        fp = r["file_path"] or ""
+        if not fp or not os.path.isfile(fp):
+            continue
+        real_vid = _extract_vid_fast(fp)
+        if is_real_douyin_vid(real_vid):
+            updates.append((real_vid, r["id"]))
+
+    if updates:
+        with _DB_LOCK:
+            conn = get_conn()
+            try:
+                conn.executemany(
+                    "UPDATE douyin_downloaded_videos SET vid = ? WHERE id = ?",
+                    updates,
+                )
+                conn.commit()
+                repaired = len(updates)
+            finally:
+                conn.close()
+    return repaired
+
+
+def sync_brand_douyin_folder_to_db(brand_key: str, douyin_root: str, only_goc: bool = False) -> int:
+    """Quét nhanh toàn bộ Video_douyin (hoặc *_goc.mp4 trong Video_việt_hóa) của kênh và đồng bộ vào SQLite để không bao giờ tải trùng."""
     if not douyin_root or not os.path.isdir(douyin_root):
         return 0
     existing_paths = set()
@@ -379,7 +617,7 @@ def sync_brand_douyin_folder_to_db(brand_key: str, douyin_root: str) -> int:
         conn = get_conn()
         try:
             for r in conn.execute(
-                "SELECT file_path FROM douyin_downloaded_videos WHERE brand_key = ?", (brand_key,)
+                "SELECT file_path FROM douyin_downloaded_videos WHERE file_path != ''"
             ).fetchall():
                 if r["file_path"]:
                     existing_paths.add(r["file_path"])
@@ -390,7 +628,12 @@ def sync_brand_douyin_folder_to_db(brand_key: str, douyin_root: str) -> int:
     for dirpath, _, filenames in os.walk(douyin_root):
         batch_name = os.path.basename(dirpath)
         for fn in filenames:
-            if not fn.lower().endswith(".mp4") or fn.startswith("."):
+            low_fn = fn.lower()
+            if not low_fn.endswith(".mp4") or fn.startswith("."):
+                continue
+            if low_fn.endswith((".v.mp4", ".a.mp4", ".part.mp4")):
+                continue
+            if only_goc and not low_fn.endswith("_goc.mp4"):
                 continue
             fp = os.path.join(dirpath, fn)
             if fp in existing_paths:
@@ -406,7 +649,7 @@ def sync_brand_douyin_folder_to_db(brand_key: str, douyin_root: str) -> int:
             aid = m_aid.group(1) if m_aid else ""
             if not vid and not aid:
                 continue
-            if not is_video_already_downloaded(brand_key, aweme_id=aid, vid=vid):
+            if not find_duplicate_video_info(aweme_id=aid, vid=vid, check_inflight=False):
                 record_downloaded_video(
                     brand_key=brand_key,
                     aweme_id=aid,
@@ -420,21 +663,82 @@ def sync_brand_douyin_folder_to_db(brand_key: str, douyin_root: str) -> int:
     return added
 
 
-_ALL_BRANDS_SYNCED = False
+_LAST_ALL_BRANDS_SYNC_TS = 0.0
+_REPAIR_DONE_ONCE = False
 
 
 def sync_all_brands_douyin_folders_to_db(affiliate_root: str, brands_dict: dict, force: bool = False) -> int:
-    """Đồng bộ Video_douyin của TẤT CẢ các kênh vào SQLite để chống trùng chéo giữa các kênh."""
-    global _ALL_BRANDS_SYNCED
-    if _ALL_BRANDS_SYNCED and not force:
+    """
+    Đồng bộ Video_douyin (và *_goc.mp4 trong Video_việt_hóa) của TẤT CẢ các kênh trên ổ đĩa
+    — bao gồm cả kênh đang bật, kênh đã tắt (disabled) và thư mục kênh chưa khai báo — vào SQLite
+    để chống trùng tuyệt đối trong cùng kênh và chéo tất cả các kênh!
+    """
+    global _LAST_ALL_BRANDS_SYNC_TS, _REPAIR_DONE_ONCE
+    import time as _t
+    now_ts = _t.time()
+    if not force and _LAST_ALL_BRANDS_SYNC_TS > 0 and (now_ts - _LAST_ALL_BRANDS_SYNC_TS) < 25.0:
         return 0
+
+    if not _REPAIR_DONE_ONCE or force:
+        try:
+            repair_invalid_vids_in_db()
+        except Exception:
+            pass
+        _REPAIR_DONE_ONCE = True
+
     total_added = 0
+    seen_dirs = set()
+    name_to_key = {}
     for bkey, bcfg in (brands_dict or {}).items():
-        bname = bcfg.get("name") or bkey
-        d_root = os.path.join(affiliate_root, bname, "Video_douyin")
-        if os.path.isdir(d_root):
-            total_added += sync_brand_douyin_folder_to_db(bkey, d_root)
-    _ALL_BRANDS_SYNCED = True
+        if not isinstance(bcfg, dict):
+            continue
+        for cand_n in (bcfg.get("folder"), bcfg.get("name"), bkey):
+            if cand_n:
+                name_to_key[str(cand_n).strip().lower()] = bkey
+
+    def _scan_channel_dir(bkey: str, ch_dir: str):
+        nonlocal total_added
+        if not os.path.isdir(ch_dir):
+            return
+        real_ch = os.path.normcase(os.path.realpath(ch_dir))
+        if real_ch in seen_dirs:
+            return
+        seen_dirs.add(real_ch)
+        try:
+            entries = os.listdir(ch_dir)
+        except Exception:
+            return
+        for ent in entries:
+            el = ent.lower()
+            ep = os.path.join(ch_dir, ent)
+            if not os.path.isdir(ep):
+                continue
+            if el in ("video_douyin", "video douyin"):
+                total_added += sync_brand_douyin_folder_to_db(bkey, ep, only_goc=False)
+            elif el in ("video_việt_hóa", "video việt hóa", "video_viet_hoa"):
+                total_added += sync_brand_douyin_folder_to_db(bkey, ep, only_goc=True)
+
+    # 1. Quét theo danh sách brands_dict trước
+    for bkey, bcfg in (brands_dict or {}).items():
+        if not isinstance(bcfg, dict):
+            continue
+        bname = bcfg.get("folder") or bcfg.get("name") or bkey
+        _scan_channel_dir(bkey, os.path.join(affiliate_root, bname))
+
+    # 2. Quét TẤT CẢ thư mục kênh thực tế trong affiliate_root (không bỏ sót kênh đã tắt / Nghiện Sắp Xếp / Tiệm Ăn Vặt Lạ...)
+    try:
+        for entry in sorted(os.listdir(affiliate_root)):
+            if entry.startswith((".", "_")):
+                continue
+            ep = os.path.join(affiliate_root, entry)
+            if not os.path.isdir(ep):
+                continue
+            bkey = name_to_key.get(entry.strip().lower()) or entry.strip()
+            _scan_channel_dir(bkey, ep)
+    except Exception:
+        pass
+
+    _LAST_ALL_BRANDS_SYNC_TS = _t.time()
     return total_added
 
 
