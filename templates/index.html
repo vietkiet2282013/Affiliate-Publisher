@@ -290895,10 +290895,17 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
               : (j.edit_status === "cancelled" ? `▶️ Edit tiếp ${j.batch_name}` : `🎬 Edit ${j.batch_name}`));
         const kws = (j.keywords || []).join(", ");
         const logsArr = Array.isArray(j.recent_logs) ? j.recent_logs : [];
+        const _fmtHms = (ts) => {
+          const s = String(ts || "").trim();
+          const m = s.match(/(\d{2}:\d{2}:\d{2})/);
+          return m ? m[1] : s;
+        };
         const logLinesHtml = logsArr.map(lg => {
-          const lv = String(lg.level || "info").toLowerCase();
+          const lv = String(lg.level || lg.step_type || "info").toLowerCase();
           const col = lv === "success" ? "#34d399" : (lv === "error" ? "#f87171" : (lv === "warning" ? "#fbbf24" : "#cbd5e1"));
-          return `<div style="color:${col};overflow-wrap:anywhere;word-break:break-word;">${_escVietHtml(lg.message || "")}</div>`;
+          const hms = _fmtHms(lg.created_at);
+          const timeTag = hms ? `<span style="color:#64748b;margin-right:6px;user-select:all;">[${_escVietHtml(hms)}]</span>` : "";
+          return `<div style="color:${col};overflow-wrap:anywhere;word-break:break-word;">${timeTag}${_escVietHtml(lg.message || "")}</div>`;
         }).join("");
         const errLineHtml = j.error_msg
           ? `<div style="color:#f87171;font-weight:600;overflow-wrap:anywhere;word-break:break-word;">⚠️ ${_escVietHtml(j.error_msg)}</div>`
@@ -290907,10 +290914,14 @@ async function syncAllChannelsYtThumbsToFb(btnElement) {
           ? `<div style="color:#38bdf8;overflow-wrap:anywhere;word-break:break-word;">🎬 ${_escVietHtml(j.edit_live_line)}</div>`
           : "";
         const hasTerminalLogs = !!(logLinesHtml || errLineHtml || editLineHtml);
+        const startHms = _fmtHms(j.created_at);
+        const endHms = _fmtHms(j.finished_at);
+        const timeRangeLabel = startHms ? (endHms ? `${startHms} → ${endHms}` : `${startHms}`) : "";
+        const timeBadgeTitle = [j.created_at ? `Bắt đầu: ${j.created_at}` : "", j.finished_at ? `Kết thúc: ${j.finished_at}` : ""].filter(Boolean).join(" | ");
         return `
           <div style="flex-shrink:0;min-width:0;padding:12px 14px;background:rgba(30,41,59,0.65);border:1px solid ${j.captcha_detected || j.status === "error" ? "rgba(248,113,113,0.45)" : (j.status === "completed" ? "rgba(52,211,153,0.28)" : "rgba(148,163,184,0.18)")};border-radius:11px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div style="font-weight:700;font-size:14px;color:#f8fafc;">${_escVietHtml(j.brand_name)} <span style="font-weight:500;font-size:12px;color:#7dd3fc;">(${_escVietHtml(j.batch_name)})</span></div>
+              <div style="font-weight:700;font-size:14px;color:#f8fafc;">${_escVietHtml(j.brand_name)} <span style="font-weight:500;font-size:12px;color:#7dd3fc;">(${_escVietHtml(j.batch_name)})</span>${timeRangeLabel ? ` <span title="${_escVietHtml(timeBadgeTitle)}" style="font-weight:500;font-size:11px;color:#94a3b8;margin-left:6px;">🕒 ${_escVietHtml(timeRangeLabel)}</span>` : ""}</div>
               <div style="font-size:12px;font-weight:700;color:${stInfo.col};">${stInfo.txt} • ${j.downloaded_count}/${j.target_count} video</div>
             </div>
             ${kws ? `<div style="font-size:11px;color:#cbd5e1;margin-top:4px;overflow-wrap:anywhere;word-break:break-word;">🔎 Từ khóa Gemini: <span style="color:#fde68a;">${_escVietHtml(kws)}</span></div>` : ""}
