@@ -2058,7 +2058,7 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
     cmd_script = os.path.join(AFFILIATE_ROOT, "TỰ_ĐỘNG_VIỆT_HÓA_VÀ_RENDER_VIDEO.command")
     runner_sh = os.path.join(EDIT_LOGS_DIR, f"{job_uid}_run.sh")
     with open(log_path, "w", encoding="utf-8") as lf:
-        lf.write(f"🎬 Đang chạy ngầm Edit & Việt hóa video (không bật cửa sổ đè màn hình): {batch_dir}\n")
+        lf.write(f"🎬 Đang mở Terminal chạy ngầm (thu nhỏ vào Dock) Edit: {batch_dir}\n")
 
     if sys.platform == "darwin" and os.path.exists(cmd_script):
         with open(runner_sh, "w", encoding="utf-8") as sf:
@@ -2067,21 +2067,41 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
                 "export PYTHONIOENCODING=utf-8\n"
                 "export PATH=\"/Library/Frameworks/Python.framework/Versions/3.10/bin:/usr/local/bin:$PATH:/opt/homebrew/bin\"\n"
                 f'echo $$ > "{pid_file}"\n'
-                f'"{cmd_script}" "{batch_dir}" >> "{log_path}" 2>&1\n'
-                'EC=$?\n'
+                f'"{cmd_script}" "{batch_dir}" 2>&1 | tee -a "{log_path}"\n'
+                'EC=${PIPESTATUS[0]}\n'
                 f'echo "$EC" > "{done_file}"\n'
                 "exit $EC\n"
             )
         os.chmod(runner_sh, 0o755)
-        bg_proc = subprocess.Popen(
-            ["/bin/bash", runner_sh],
+        escaped_sh = runner_sh.replace("\\", "\\\\").replace('"', '\\"')
+        term_bg_script = f'''
+tell application "System Events"
+    set frontApp to name of first application process whose frontmost is true
+end tell
+tell application "Terminal"
+    set newTab to do script "bash \\"{escaped_sh}\\""
+    try
+        repeat with w in windows
+            if (tabs of w) contains newTab then
+                set miniaturized of w to true
+                exit repeat
+            end if
+        end repeat
+    end try
+end tell
+if frontApp is not "Terminal" then
+    try
+        tell application frontApp to activate
+    end try
+end if
+'''
+        subprocess.Popen(
+            ["osascript", "-e", term_bg_script],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
         )
-        term_pid = bg_proc.pid
-        for _ in range(10):
+        term_pid = 0
+        for _ in range(20):
             if os.path.exists(pid_file):
                 try:
                     p_val = int(open(pid_file).read().strip() or "0")
@@ -2090,7 +2110,7 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
                         break
                 except Exception:
                     pass
-            time.sleep(0.15)
+            time.sleep(0.2)
 
         wdb.update_download_job(
             job_uid,
@@ -2098,7 +2118,7 @@ def _trigger_edit_for_job(job_uid: str) -> dict:
             edit_pid=term_pid,
             edit_log_path=log_path,
         )
-        wdb.add_process_log(job_uid, f"🥷 Đang chạy ngầm Edit & Việt hóa '{job['batch_name']}' (PID {term_pid} — không bật Terminal đè màn hình)!", "info")
+        wdb.add_process_log(job_uid, f"🖥️ Đã mở Terminal chạy ngầm (thu nhỏ vào Dock) Edit '{job['batch_name']}'!", "info")
 
         def _watch_terminal():
             while not os.path.exists(done_file) and not os.path.exists(cancel_file):
@@ -3075,12 +3095,32 @@ fi
     os.chmod(runner_sh, 0o755)
 
     if sys.platform == "darwin":
+        escaped_sh = runner_sh.replace("\\", "\\\\").replace('"', '\\"')
+        reedit_term_script = f'''
+tell application "System Events"
+    set frontApp to name of first application process whose frontmost is true
+end tell
+tell application "Terminal"
+    set newTab to do script "{escaped_sh}"
+    try
+        repeat with w in windows
+            if (tabs of w) contains newTab then
+                set miniaturized of w to true
+                exit repeat
+            end if
+        end repeat
+    end try
+end tell
+if frontApp is not "Terminal" then
+    try
+        tell application frontApp to activate
+    end try
+end if
+'''
         subprocess.Popen(
-            ["/bin/bash", runner_sh],
+            ["osascript", "-e", reedit_term_script],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            start_new_session=True,
         )
     else:
         subprocess.Popen(["bash", runner_sh], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
